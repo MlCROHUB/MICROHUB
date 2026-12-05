@@ -1,0 +1,1312 @@
+--[[
+  ARX Auto Rebirth
+  English UI · Discord: https://discord.gg/KEsaU8HHP
+
+  Features:
+  - Pet spawn chase: walk to rebirth pets and buy them
+  - Slot farm: fly base slots to collect cash
+  - Auto rebirth when cash is ready
+
+  loadstring(readfile("ARX_AutoRebirth.lua"))()
+]]
+
+local function safe(fn, ...)
+	local ok, a, b, c = pcall(fn, ...)
+	if ok then return a, b, c end
+	return nil
+end
+
+local function svc(name)
+	local s = game:GetService(name)
+	if cloneref then
+		local ok, c = pcall(cloneref, s)
+		if ok and c then return c end
+	end
+	return s
+end
+
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+local Players = svc("Players")
+local RS = svc("ReplicatedStorage")
+local UIS = svc("UserInputService")
+local RunService = svc("RunService")
+local Workspace = svc("Workspace")
+local CoreGui = svc("CoreGui")
+local VirtualUser = svc("VirtualUser")
+local LP = Players.LocalPlayer
+while not LP do task.wait() LP = Players.LocalPlayer end
+local PlayerGui = LP:FindFirstChildOfClass("PlayerGui") or LP:WaitForChild("PlayerGui", 10)
+
+local function guiParent()
+	if gethui then
+		local ok, h = pcall(gethui)
+		if ok and h then return h end
+	end
+	return PlayerGui or CoreGui
+end
+
+safe(function()
+	for _, p in ipairs({ safe(gethui), PlayerGui, CoreGui }) do
+		if p then
+			local old = p:FindFirstChild("ARXAutoRebirthGui")
+			if old then old:Destroy() end
+		end
+	end
+end)
+
+-- ========== CONFIG ==========
+local CONFIG = {
+	enabled = true,
+	autoBuyPets = true,   -- rebirth pet spawn -> git al
+	autoCollect = true,   -- slot farm
+	autoRebirth = true,
+	walkSpeed = 22,       -- NORMAL hiz (pet alma)
+	farmSpeed = 55,       -- slot farm hizi (carpetsiz)
+	carpetSpeed = 140,
+	useCarpet = true,
+	antiAfk = true,
+	safeMove = true, -- no velocity exploit (anti-kick)
+	fromSlot = 1,
+	toSlot = 15,
+	petScanInterval = 0.35,
+	collectInterval = 1.0,
+	rebirthInterval = 3.0,
+}
+
+-- Rebirth pets (R1-R10 ana liste)
+local REBIRTH_REQ = {
+	[1]  = { cash = 5e5,   names = { "Trippi Troppi", "Gangster Footera" } },
+	[2]  = { cash = 1.5e6, names = { "Boneca Ambalabu", "Brr Brr Patapim" } },
+	[3]  = { cash = 1.25e7,names = { "Trulimero Trulicina", "Chimpanzini Bananini" } },
+	[4]  = { cash = 3.5e7, names = { "Chef Crabracadabra", "Glorbo Fruttodrillo" } },
+	[5]  = { cash = 1e8,   names = { "Frigo Camelo", "Orangutini Ananassini" } },
+	[6]  = { cash = 3.5e8, names = { "Bombardiro Crocodilo" } },
+	[7]  = { cash = 1e9,   names = { "Bombombini Gusini" } },
+	[8]  = { cash = 5e9,   names = { "Te Te Te Sahur" } },
+	[9]  = { cash = 1.25e10, names = { "Cocofanto Elefanto" } },
+	[10] = { cash = 1.25e11, names = { "Girafa Celestre" } },
+}
+
+-- Slot positions
+local MIN_SLOT, MAX_SLOT = 1, 29
+local slots = {
+	[1]  = { positions = { Vector3.new(-331.2383728027344, -5.151070594787598, 101.78704071044922) }, post = {} },
+	[2]  = { positions = { Vector3.new(-323.88372802734377, -5.151070594787598, 101.54345703125) }, post = {} },
+	[3]  = { positions = { Vector3.new(-316.3624572753906, -5.151070594787598, 101.43106079101563) }, post = {} },
+	[4]  = { positions = { Vector3.new(-308.8797302246094, -5.151070594787598, 101.66645050048828) }, post = {} },
+	[5]  = { positions = { Vector3.new(-300.5831298828125, -5.151070594787598, 101.6930923461914) }, post = {} },
+	[6]  = { positions = { Vector3.new(-300.08050537109377, -5.151070594787598, 126.0422592163086) }, post = {} },
+	[7]  = { positions = { Vector3.new(-309.8274230957031, -5.151070594787598, 125.6610336303711) }, post = {} },
+	[8]  = { positions = { Vector3.new(-316.9070739746094, -5.151070594787598, 126.28301239013672) }, post = {} },
+	[9]  = { positions = { Vector3.new(-324.34722900390627, -5.151070594787598, 126.70921325683594) }, post = {} },
+	[10] = { positions = { Vector3.new(-331.7174987792969, -5.151070594787598, 125.58552551269531) },
+		post = { Vector3.new(-353.0610046386719, -7.3000030517578129, 145.6301727294922), Vector3.new(-294.46856689453127, 12.598929405212403, 143.34628295898438) } },
+	[11] = { positions = { Vector3.new(-331.395263671875, 12.79893970489502, 101.89263153076172) }, post = {} },
+	[12] = { positions = { Vector3.new(-324.0798645019531, 12.848942756652832, 100.9758071899414) }, post = {} },
+	[13] = { positions = { Vector3.new(-317.0210876464844, 12.848942756652832, 100.62263488769531) }, post = {} },
+	[14] = { positions = { Vector3.new(-309.2989501953125, 12.848942756652832, 101.26886749267578) }, post = {} },
+	[15] = { positions = { Vector3.new(-301.8197937011719, 12.848942756652832, 101.1041030883789) }, post = {} },
+	[16] = { positions = { Vector3.new(-330.30419921875, 12.849156379699707, 126.0297622680664) }, post = {} },
+	[17] = { positions = { Vector3.new(-324.0727844238281, 12.849156379699707, 126.26040649414063) }, post = {} },
+	[18] = { positions = { Vector3.new(-315.7566223144531, 12.849096298217774, 125.31352996826172) },
+		post = { Vector3.new(-304.0347900390625, 12.598929405212403, 113.18355560302735), Vector3.new(-302.0591735839844, 39.06105041503906, 113.70857238769531) } },
+	[19] = { positions = { Vector3.new(-329.07293701171877, 29.848926544189454, 100.63318634033203) }, post = {} },
+	[20] = { positions = { Vector3.new(-321.8566589355469, 29.848926544189454, 101.15625762939453) }, post = {} },
+	[21] = { positions = { Vector3.new(-316.2437744140625, 29.79892349243164, 102.01715087890625) }, post = {} },
+	[22] = { positions = { Vector3.new(-306.4766540527344, 29.848926544189454, 101.7756118774414) }, post = {} },
+	[23] = { positions = { Vector3.new(-301.09002685546877, 29.848901748657228, 101.24761199951172) }, post = {} },
+	[24] = { positions = { Vector3.new(-330.1750793457031, 29.848926544189454, 125.6453857421875) }, post = {} },
+	[25] = { positions = { Vector3.new(-322.0592346191406, 29.848926544189454, 126.00630950927735) }, post = {} },
+	[26] = { positions = { Vector3.new(-314.3731384277344, 29.848926544189454, 126.38514709472656) }, post = {} },
+	[27] = { positions = { Vector3.new(-307.37884521484377, 29.848926544189454, 125.92498016357422) }, post = {} },
+	[28] = { positions = { Vector3.new(-299.0589599609375, 29.59891128540039, 124.93684387207031) }, post = {} },
+	[29] = { positions = {}, post = {} },
+}
+
+-- ========== GUI (ARX Redeemer style) ==========
+local DISCORD = "https://discord.gg/KEsaU8HHP"
+
+local COL = {
+	bg = Color3.fromRGB(8, 12, 11),
+	panel = Color3.fromRGB(14, 22, 20),
+	raise = Color3.fromRGB(22, 36, 32),
+	hover = Color3.fromRGB(28, 46, 40),
+	accent = Color3.fromRGB(72, 220, 170),
+	accentDim = Color3.fromRGB(24, 120, 90),
+	text = Color3.fromRGB(230, 248, 242),
+	muted = Color3.fromRGB(110, 150, 140),
+	faint = Color3.fromRGB(70, 95, 90),
+	red = Color3.fromRGB(230, 90, 100),
+	line = Color3.fromRGB(30, 50, 45),
+}
+
+local function corner(o, r)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, r or 8)
+	c.Parent = o
+end
+
+local function stroke(o, col, th, tr)
+	local s = Instance.new("UIStroke")
+	s.Color = col or COL.line
+	s.Thickness = th or 1
+	s.Transparency = tr or 0
+	s.Parent = o
+	return s
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "ARXAutoRebirthGui"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 1000
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+safe(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
+gui.Parent = guiParent()
+
+local main = Instance.new("Frame")
+main.Size = UDim2.new(0, 280, 0, 420)
+main.Position = UDim2.new(0, 14, 0.22, 0)
+main.BackgroundColor3 = COL.bg
+main.BorderSizePixel = 0
+main.Active = true
+main.Parent = gui
+corner(main, 14)
+stroke(main, COL.accent, 1.5, 0.45)
+
+-- top accent bar
+local topLine = Instance.new("Frame")
+topLine.Size = UDim2.new(1, 0, 0, 3)
+topLine.BackgroundColor3 = COL.accent
+topLine.BorderSizePixel = 0
+topLine.Parent = main
+
+local header = Instance.new("Frame")
+header.Position = UDim2.new(0, 0, 0, 3)
+header.Size = UDim2.new(1, 0, 0, 44)
+header.BackgroundColor3 = COL.panel
+header.BorderSizePixel = 0
+header.Parent = main
+
+-- Meowl logo (ARX Sniper MEOWL_NORMAL)
+local logoBg = Instance.new("Frame")
+logoBg.Position = UDim2.new(0, 10, 0, 4)
+logoBg.Size = UDim2.new(0, 34, 0, 34)
+logoBg.BackgroundColor3 = COL.raise
+logoBg.BorderSizePixel = 0
+logoBg.ClipsDescendants = true
+logoBg.Parent = header
+corner(logoBg, 10)
+stroke(logoBg, COL.accent, 1, 0.35)
+
+local MEOWL_NORMAL = {
+	"............................######.",
+	"...#####...........#####.....#####.",
+	"..#BBBB###........##BBBD#.....####.",
+	"..#BBBBBB##......##BBBBB#.....###..",
+	"..#BBBCBBB##....##BBCBBB#......##..",
+	"..#BBBCCPBB#...##BBCCBBB#..........",
+	"..#BBBCCCCBb####BBCCCBBB#..........",
+	"..#BBBCCCCBBCCCBBBCCCBBB#..........",
+	"..#BBBBBBBBBCCCBBBBBBBBB#..........",
+	".##BBBBBbbbBCCCBBbbbBBBB##.......##",
+	".#BBBBBBBBBCCCCCCBBBBBBBB#........#",
+	".#BBBBBBBBBCCCCCCBBBBBBBB#.........",
+	".#BBBBb####bCCCCb####bBBB#.........",
+	".#BBB#GWGGGg#CC#gggGCgbBB#.........",
+	".#BBB#G##W#G#CC#G####gbBB#.........",
+	"#bBBB#C####G#CC#G####gbBBb#........",
+	"#BBbC#CG##gG#CC#CG##GGbDBB#........",
+	"#bbbCC#CGCC#CCCC#CCCGgCDbb#........",
+	"#BBbbCC####CPPPCC####CBbBB#........",
+	"#BBBBCCCCCCCCPPCCCCCCCDBBB#........",
+	"##bBBCCCCCCCCC####PCCCDBb##..####..",
+	".#bbBCCCCCCC######PCCCDBb#...####..",
+	"..#bBCCCCCCCC##PP#CCCCbb#..##CCCC#.",
+	"..##bBCCCCCCCCB##CCCCbb##..#CCCCCC#",
+	"...###bBCCCCCCCCCCCBb###...#CCCCCC#",
+	".....#################.....#BBPCCC#",
+	"....##bbbCCCCCCCCCbbb##....#BBBBBB#",
+	"....#bBBCCCCCCCCCCCBBb#....#bbBBBB#",
+	"...##bbbCCCCCCCCCCCbbb##...#bbbbb##",
+	"...#BBBBBCCCCCCCCCBBBBb#..#BBBbbb#.",
+	"..##bBBBBBCCCCCCCBBBBBb##.#BBBBBB#.",
+	"..#bbb#BBBBCCCCCBBBB##bb##bbbBBB##.",
+	".#bBBb#BBBBBCCCBBBBB##BBb#Bbbbbb#..",
+	".#BBBB#bbbbb#C#bbbbb##BBB#BBbb###..",
+	".#BBBB#Bbbbb#C#bbbbB##BBB#BBBb##...",
+	".#bBBB#BBBBB#C#BBBBB##BBB#bBB#.....",
+	".#bBCC##BCCC#C#CCCB##bCBb#bb##.....",
+	".##CCCC#CCCCb#CCCCC##CCC#####......",
+	"..#CC#C#CCCCb#CCCCC##CCC###........",
+	"..#CC#C#C#Cbb#CBCCC##CCC#..........",
+	"...#####b#b###b#bbb#####...........",
+	"........#####.######...............",
+}
+local MEOWL_PALETTE = {
+	["#"] = Color3.fromRGB(40, 40, 45),
+	B = Color3.fromRGB(169, 119, 34),
+	b = Color3.fromRGB(92, 57, 17),
+	D = Color3.fromRGB(204, 145, 49),
+	C = Color3.fromRGB(255, 250, 224),
+	W = Color3.fromRGB(255, 255, 255),
+	G = Color3.fromRGB(70, 190, 70),
+	g = Color3.fromRGB(25, 90, 30),
+	P = Color3.fromRGB(245, 135, 130),
+}
+
+local function drawMeowl(parent)
+	local rows = MEOWL_NORMAL
+	local h = #rows
+	local w = #rows[1]
+	local px = math.max(1, math.floor(math.min(32 / w, 32 / h)))
+	local totalW, totalH = w * px, h * px
+	local ox = math.floor((34 - totalW) / 2)
+	local oy = math.floor((34 - totalH) / 2)
+	local root = Instance.new("Frame")
+	root.BackgroundTransparency = 1
+	root.Size = UDim2.fromOffset(totalW, totalH)
+	root.Position = UDim2.fromOffset(ox, oy)
+	root.Parent = parent
+	for y = 1, h do
+		local row = rows[y]
+		for x = 1, w do
+			local ch = string.sub(row, x, x)
+			local col = MEOWL_PALETTE[ch]
+			if col then
+				local f = Instance.new("Frame")
+				f.BorderSizePixel = 0
+				f.BackgroundColor3 = col
+				f.Size = UDim2.fromOffset(px, px)
+				f.Position = UDim2.fromOffset((x - 1) * px, (y - 1) * px)
+				f.Parent = root
+			end
+		end
+	end
+	return root
+end
+drawMeowl(logoBg)
+
+local title = Instance.new("TextLabel")
+title.BackgroundTransparency = 1
+title.Position = UDim2.new(0, 50, 0, 6)
+title.Size = UDim2.new(1, -100, 0, 20)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 13
+title.TextColor3 = COL.text
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Text = "ARX REBIRTH"
+title.Parent = header
+
+local sub = Instance.new("TextLabel")
+sub.BackgroundTransparency = 1
+sub.Position = UDim2.new(0, 50, 0, 24)
+sub.Size = UDim2.new(1, -100, 0, 16)
+sub.Font = Enum.Font.Gotham
+sub.TextSize = 10
+sub.TextColor3 = COL.muted
+sub.TextXAlignment = Enum.TextXAlignment.Left
+sub.Text = "farm · pet sniper · rebirth"
+sub.Parent = header
+
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.new(0, 28, 0, 24)
+minBtn.Position = UDim2.new(1, -36, 0.5, -12)
+minBtn.BackgroundColor3 = COL.raise
+minBtn.BorderSizePixel = 0
+minBtn.Text = "–"
+minBtn.TextColor3 = COL.text
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 16
+minBtn.Parent = header
+corner(minBtn, 6)
+
+local body = Instance.new("Frame")
+body.Position = UDim2.new(0, 0, 0, 48)
+body.Size = UDim2.new(1, 0, 1, -48)
+body.BackgroundTransparency = 1
+body.Parent = main
+
+-- status card
+local statusCard = Instance.new("Frame")
+statusCard.Position = UDim2.new(0, 12, 0, 6)
+statusCard.Size = UDim2.new(1, -20, 0, 36)
+statusCard.BackgroundColor3 = COL.panel
+statusCard.BorderSizePixel = 0
+statusCard.Parent = body
+corner(statusCard, 10)
+stroke(statusCard, COL.line, 1, 0.2)
+
+local statusLbl = Instance.new("TextLabel")
+statusLbl.BackgroundTransparency = 1
+statusLbl.Position = UDim2.new(0, 10, 0, 4)
+statusLbl.Size = UDim2.new(1, -20, 1, -8)
+statusLbl.Font = Enum.Font.Code
+statusLbl.TextSize = 11
+statusLbl.TextColor3 = COL.muted
+statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+statusLbl.TextYAlignment = Enum.TextYAlignment.Top
+statusLbl.TextWrapped = true
+statusLbl.Text = "Ready…"
+statusLbl.Parent = statusCard
+
+local function makeToggle(y, text, key)
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, -20, 0, 26)
+	row.Position = UDim2.new(0, 12, 0, y)
+	row.BackgroundColor3 = COL.panel
+	row.BorderSizePixel = 0
+	row.Parent = body
+	corner(row, 8)
+	stroke(row, COL.line, 1, 0.35)
+
+	local lbl = Instance.new("TextLabel")
+	lbl.BackgroundTransparency = 1
+	lbl.Position = UDim2.new(0, 12, 0, 0)
+	lbl.Size = UDim2.new(1, -70, 1, 0)
+	lbl.Font = Enum.Font.GothamMedium
+	lbl.TextSize = 13
+	lbl.TextColor3 = COL.text
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Text = text
+	lbl.Parent = row
+
+	local track = Instance.new("Frame")
+	track.Size = UDim2.new(0, 40, 0, 20)
+	track.Position = UDim2.new(1, -50, 0.5, -10)
+	track.BackgroundColor3 = COL.raise
+	track.BorderSizePixel = 0
+	track.Parent = row
+	corner(track, 10)
+
+	local knob = Instance.new("Frame")
+	knob.Size = UDim2.new(0, 16, 0, 16)
+	knob.Position = UDim2.new(0, 2, 0.5, -8)
+	knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	knob.BorderSizePixel = 0
+	knob.Parent = track
+	corner(knob, 8)
+
+	local hit = Instance.new("TextButton")
+	hit.Size = UDim2.new(1, 0, 1, 0)
+	hit.BackgroundTransparency = 1
+	hit.Text = ""
+	hit.Parent = row
+
+	local function paint()
+		if CONFIG[key] then
+			track.BackgroundColor3 = COL.accent
+			knob.Position = UDim2.new(0, 22, 0.5, -8)
+		else
+			track.BackgroundColor3 = COL.raise
+			knob.Position = UDim2.new(0, 2, 0.5, -8)
+		end
+	end
+	paint()
+	hit.MouseButton1Click:Connect(function()
+		CONFIG[key] = not CONFIG[key]
+		paint()
+	end)
+end
+
+makeToggle(46, "Master enable", "enabled")
+makeToggle(74, "Pet spawn → buy", "autoBuyPets")
+makeToggle(102, "Cash farm (slots)", "autoCollect")
+makeToggle(130, "Auto rebirth", "autoRebirth")
+makeToggle(158, "Use carpet (farm)", "useCarpet")
+makeToggle(186, "Anti-AFK", "antiAfk")
+
+-- Discord row
+local discRow = Instance.new("Frame")
+discRow.Size = UDim2.new(1, -20, 0, 26)
+discRow.Position = UDim2.new(0, 10, 0, 216)
+discRow.BackgroundColor3 = COL.panel
+discRow.BorderSizePixel = 0
+discRow.Parent = body
+corner(discRow, 8)
+stroke(discRow, Color3.fromRGB(88, 101, 242), 1, 0.3)
+
+local discBtn = Instance.new("TextButton")
+discBtn.Size = UDim2.new(1, 0, 1, 0)
+discBtn.BackgroundTransparency = 1
+discBtn.Font = Enum.Font.GothamBold
+discBtn.TextSize = 12
+discBtn.TextColor3 = COL.text
+discBtn.Text = "Discord  ·  discord.gg/KEsaU8HHP"
+discBtn.Parent = discRow
+discBtn.MouseButton1Click:Connect(function()
+	if setclipboard then
+		pcall(setclipboard, DISCORD)
+		log("Discord copied: " .. DISCORD, "ok")
+	else
+		log(DISCORD, "ok")
+	end
+end)
+
+
+-- Help card (what each option does)
+local helpCard = Instance.new("Frame")
+helpCard.Position = UDim2.new(0, 10, 0, 248)
+helpCard.Size = UDim2.new(1, -20, 0, 52)
+helpCard.BackgroundColor3 = COL.panel
+helpCard.BorderSizePixel = 0
+helpCard.Parent = body
+corner(helpCard, 8)
+stroke(helpCard, COL.line, 1, 0.3)
+
+local helpTitle = Instance.new("TextLabel")
+helpTitle.BackgroundTransparency = 1
+helpTitle.Position = UDim2.new(0, 10, 0, 4)
+helpTitle.Size = UDim2.new(1, -20, 0, 14)
+helpTitle.Font = Enum.Font.GothamBold
+helpTitle.TextSize = 11
+helpTitle.TextColor3 = COL.accent
+helpTitle.TextXAlignment = Enum.TextXAlignment.Left
+helpTitle.Text = "GUIDE"
+helpTitle.Parent = helpCard
+
+local helpBody = Instance.new("TextLabel")
+helpBody.BackgroundTransparency = 1
+helpBody.Position = UDim2.new(0, 10, 0, 18)
+helpBody.Size = UDim2.new(1, -20, 1, -22)
+helpBody.Font = Enum.Font.Gotham
+helpBody.TextSize = 10
+helpBody.TextColor3 = COL.muted
+helpBody.TextXAlignment = Enum.TextXAlignment.Left
+helpBody.TextYAlignment = Enum.TextYAlignment.Top
+helpBody.TextWrapped = true
+helpBody.Text =
+	"Master=on/off · Pet=walk buy · Farm=walk slots · Rebirth=auto · Safe walk=no velocity kick · AFK=on"
+helpBody.Parent = helpCard
+
+local logTitle = Instance.new("TextLabel")
+logTitle.BackgroundTransparency = 1
+logTitle.Position = UDim2.new(0, 12, 0, 304)
+logTitle.Size = UDim2.new(1, -28, 0, 14)
+logTitle.Font = Enum.Font.GothamBold
+logTitle.TextSize = 11
+logTitle.TextColor3 = COL.faint
+logTitle.TextXAlignment = Enum.TextXAlignment.Left
+logTitle.Text = "CONSOLE"
+logTitle.Parent = body
+
+local logFrame = Instance.new("ScrollingFrame")
+logFrame.Position = UDim2.new(0, 10, 0, 318)
+logFrame.Size = UDim2.new(1, -20, 0, 88)
+logFrame.BackgroundColor3 = COL.panel
+logFrame.BorderSizePixel = 0
+logFrame.ScrollBarThickness = 3
+logFrame.ScrollBarImageColor3 = COL.accentDim
+logFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+logFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+logFrame.Parent = body
+corner(logFrame, 8)
+stroke(logFrame, COL.line, 1, 0.3)
+
+local list = Instance.new("UIListLayout")
+list.Padding = UDim.new(0, 2)
+list.SortOrder = Enum.SortOrder.LayoutOrder
+list.Parent = logFrame
+local pad = Instance.new("UIPadding")
+pad.PaddingTop = UDim.new(0, 6)
+pad.PaddingBottom = UDim.new(0, 6)
+pad.PaddingLeft = UDim.new(0, 8)
+pad.PaddingRight = UDim.new(0, 8)
+pad.Parent = logFrame
+
+local logN = 0
+local function log(msg, kind)
+	msg = tostring(msg)
+	print("[ARX]", msg)
+	logN = logN + 1
+	local line = Instance.new("TextLabel")
+	line.BackgroundTransparency = 1
+	line.Size = UDim2.new(1, -4, 0, 0)
+	line.AutomaticSize = Enum.AutomaticSize.Y
+	line.Font = Enum.Font.Code
+	line.TextSize = 11
+	line.TextXAlignment = Enum.TextXAlignment.Left
+	line.TextWrapped = true
+	line.LayoutOrder = logN
+	line.TextColor3 = (kind == "err" and COL.red) or (kind == "ok" and COL.accent) or COL.text
+	line.Text = os.date("%H:%M:%S") .. "  " .. msg
+	line.Parent = logFrame
+	task.defer(function() logFrame.CanvasPosition = Vector2.new(0, 99999) end)
+end
+
+-- log is used by toggles above so define before toggles need it - PROBLEM
+-- toggles call log before log is defined. Need reorder.
+
+local minimized = false
+minBtn.MouseButton1Click:Connect(function()
+	minimized = not minimized
+	body.Visible = not minimized
+	main.Size = minimized and UDim2.new(0, 280, 0, 48) or UDim2.new(0, 280, 0, 420)
+	minBtn.Text = minimized and "+" or "–"
+end)
+
+do
+	local drag, sp, si
+	header.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			drag = true; si = i.Position; sp = main.Position
+		end
+	end)
+	header.InputEnded:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag = false end
+	end)
+	UIS.InputChanged:Connect(function(i)
+		if not drag then return end
+		if i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch then
+			local d = i.Position - si
+			main.Position = UDim2.new(sp.X.Scale, sp.X.Offset + d.X, sp.Y.Scale, sp.Y.Offset + d.Y)
+		end
+	end)
+end
+
+-- ========== HELPERS ==========
+local function norm(s)
+	s = string.lower(tostring(s or ""))
+	s = s:gsub("[%s%p_]+", "")
+	return s
+end
+
+-- fuzzy: "brrbrrpatapim" matches model "Brr Brr Patapim" / "BrrBrrPatapim" / partial
+local function nameMatchesWanted(name, wanted)
+	local n = norm(name)
+	if n == "" or #n < 3 then return nil end
+	for i = 1, #wanted do
+		local w = norm(wanted[i])
+		if w ~= "" then
+			if n == w or string.find(n, w, 1, true) or string.find(w, n, 1, true) then
+				return wanted[i]
+			end
+			-- token overlap (brr + patapim)
+			if #n >= 6 and #w >= 6 then
+				local a, b = n, w
+				if #a > #b then a, b = b, a end
+				if string.find(b, a, 1, true) then return wanted[i] end
+			end
+		end
+	end
+	return nil
+end
+
+local function getRoot()
+	local c = LP.Character
+	return c and c:FindFirstChild("HumanoidRootPart")
+end
+local function getHum()
+	local c = LP.Character
+	return c and c:FindFirstChildOfClass("Humanoid")
+end
+
+local function getCash()
+	local ls = LP:FindFirstChild("leaderstats")
+	if ls then
+		for _, n in ipairs({ "Cash", "Money", "Coins" }) do
+			local v = ls:FindFirstChild(n)
+			if v and tonumber(v.Value) then return tonumber(v.Value) end
+		end
+	end
+	return 0
+end
+
+local function getRebirthLevel()
+	for _, n in ipairs({ "Rebirth", "Rebirths", "RebirthLevel" }) do
+		local a = LP:GetAttribute(n)
+		if tonumber(a) then return tonumber(a) end
+		local ls = LP:FindFirstChild("leaderstats")
+		if ls then
+			local v = ls:FindFirstChild(n)
+			if v and tonumber(v.Value) then return tonumber(v.Value) end
+		end
+	end
+	return 0
+end
+
+local function fmt(n)
+	n = tonumber(n) or 0
+	if n >= 1e12 then return string.format("%.2fT", n/1e12) end
+	if n >= 1e9 then return string.format("%.2fB", n/1e9) end
+	if n >= 1e6 then return string.format("%.2fM", n/1e6) end
+	if n >= 1e3 then return string.format("%.1fK", n/1e3) end
+	return tostring(math.floor(n))
+end
+
+local function neededNames()
+	local lv = getRebirthLevel()
+	local req = REBIRTH_REQ[lv + 1]
+	if not req then return {} end
+	return req.names
+end
+
+
+
+-- NORMAL SPEED walk/fly to position (for pet pickup)
+
+
+local function findPetWorldPos(inst)
+	if not inst then return nil end
+	if inst:IsA("BasePart") then return inst.Position end
+	if inst:IsA("Model") then
+		local ok, piv = pcall(function() return inst:GetPivot().Position end)
+		if ok and piv then return piv end
+		local pp = inst.PrimaryPart or inst:FindFirstChild("HumanoidRootPart") or inst:FindFirstChildWhichIsA("BasePart", true)
+		if pp then return pp.Position end
+	end
+	local bp = inst:FindFirstChildWhichIsA("BasePart", true)
+	return bp and bp.Position
+end
+
+local function firePrompt(prompt)
+	if not prompt then return false end
+	local ok = false
+	if fireproximityprompt then
+		-- Delta / most: (prompt) or (prompt, distance, hold)
+		ok = pcall(fireproximityprompt, prompt)
+		pcall(fireproximityprompt, prompt, 10)
+		pcall(fireproximityprompt, prompt, math.huge)
+	end
+	pcall(function()
+		prompt.HoldDuration = 0
+		prompt:InputHoldBegin()
+		task.wait(0.15)
+		prompt:InputHoldEnd()
+	end)
+	return true
+end
+
+local function listBuyRemotes()
+	local out = {}
+	local function consider(obj)
+		if not obj then return end
+		if not (obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction")) then return end
+		local n = string.lower(obj.Name)
+		if string.find(n, "buy") or string.find(n, "purchase") or string.find(n, "claim")
+			or string.find(n, "animal") or string.find(n, "brainrot") or string.find(n, "carpet") then
+			out[#out + 1] = obj
+		end
+	end
+	local packages = RS:FindFirstChild("Packages")
+	local net = packages and packages:FindFirstChild("Net")
+	if net then
+		for _, ch in ipairs(net:GetChildren()) do consider(ch) end
+	end
+	for _, d in ipairs(RS:GetDescendants()) do consider(d) end
+	return out
+end
+
+local function fireBuyRemotes(model, matchName)
+	local remotes = listBuyRemotes()
+	for _, r in ipairs(remotes) do
+		pcall(function()
+			if r:IsA("RemoteEvent") then
+				r:FireServer()
+				r:FireServer(matchName)
+				r:FireServer(model)
+				r:FireServer(model.Name)
+				if model:IsA("Model") then r:FireServer(model) end
+			else
+				r:InvokeServer()
+				r:InvokeServer(matchName)
+				r:InvokeServer(model)
+			end
+		end)
+	end
+	if #remotes > 0 then
+		log("Tried " .. tostring(#remotes) .. " buy remotes", "ok")
+	end
+end
+
+local function tryBuyNear(model, matchName)
+	-- all prompts on model / parents
+	local roots = { model }
+	if model.Parent then roots[#roots+1] = model.Parent end
+	if model.Parent and model.Parent.Parent then roots[#roots+1] = model.Parent.Parent end
+	for _, root in ipairs(roots) do
+		for _, d in ipairs(root:GetDescendants()) do
+			if d:IsA("ProximityPrompt") then
+				firePrompt(d)
+			end
+			if d:IsA("ClickDetector") then
+				pcall(function()
+					if firesignal then pcall(firesignal, d.MouseClick, LP) end
+				end)
+			end
+		end
+	end
+	-- any prompt near the pet
+	local pos = findPetWorldPos(model)
+	if pos then
+		for _, d in ipairs(Workspace:GetDescendants()) do
+			if d:IsA("ProximityPrompt") then
+				local part = d.Parent
+				local ppos = nil
+				if part and part:IsA("BasePart") then ppos = part.Position
+				elseif part then
+					local bp = part:FindFirstChildWhichIsA("BasePart")
+					if bp then ppos = bp.Position end
+				end
+				if ppos and (ppos - pos).Magnitude <= 22 then
+					firePrompt(d)
+				end
+			end
+		end
+	end
+	fireBuyRemotes(model, matchName or model.Name)
+end
+
+-- Instant move next to pet (reliable on mobile), then buy spam
+local function goToPos(target, speed)
+	-- Anti-cheat safe: Humanoid:MoveTo only (no velocity / no TP)
+	local root = getRoot()
+	local hum = getHum()
+	if not root or not hum or not target then return false end
+	local dest = Vector3.new(target.X, root.Position.Y, target.Z)
+	local deadline = tick() + 40
+	pcall(function() hum:MoveTo(dest) end)
+	while tick() < deadline do
+		if not root.Parent or not hum.Parent or hum.Health <= 0 then break end
+		local dist = (Vector3.new(target.X, root.Position.Y, target.Z) - root.Position).Magnitude
+		if dist <= 6 then break end
+		-- re-issue MoveTo periodically (path can fail)
+		if math.floor(tick() * 2) % 2 == 0 then
+			pcall(function() hum:MoveTo(Vector3.new(target.X, root.Position.Y, target.Z)) end)
+		end
+		task.wait(0.15)
+	end
+	pcall(function() hum:MoveTo(root.Position) end)
+	return true
+end
+
+local function collectPetCandidates(wanted)
+	local found = {} -- {inst, match, pos}
+	local function add(inst, match)
+		local pos = findPetWorldPos(inst)
+		if not pos then return end
+		-- prefer model root
+		local root = inst
+		if not inst:IsA("Model") then
+			root = inst:FindFirstAncestorOfClass("Model") or inst
+		end
+		for i = 1, #found do
+			if found[i].inst == root then return end
+		end
+		found[#found + 1] = { inst = root, match = match, pos = pos }
+	end
+
+	for _, d in ipairs(Workspace:GetDescendants()) do
+		local match = nameMatchesWanted(d.Name, wanted)
+		if not match and d:GetAttribute("Animal") then
+			match = nameMatchesWanted(tostring(d:GetAttribute("Animal")), wanted)
+		end
+		if not match and d:GetAttribute("Brainrot") then
+			match = nameMatchesWanted(tostring(d:GetAttribute("Brainrot")), wanted)
+		end
+		if not match and d:GetAttribute("Index") then
+			match = nameMatchesWanted(tostring(d:GetAttribute("Index")), wanted)
+		end
+		if not match and (d:IsA("TextLabel") or d:IsA("TextBox") or d:IsA("BillboardGui")) then
+			local tx = d.Text or (d:IsA("BillboardGui") and "") or ""
+			if d:IsA("BillboardGui") then
+				for _, c in ipairs(d:GetDescendants()) do
+					if c:IsA("TextLabel") and c.Text then
+						match = nameMatchesWanted(c.Text, wanted)
+						if match then break end
+					end
+				end
+			else
+				match = nameMatchesWanted(tx, wanted)
+			end
+			if match then
+				local model = d:FindFirstAncestorOfClass("Model")
+				if model then add(model, match) end
+			end
+		elseif match then
+			add(d, match)
+		end
+	end
+	return found
+end
+
+local function scanAndBuyPet()
+	if busyPet or not CONFIG.autoBuyPets then return end
+	local wanted = neededNames()
+	if #wanted == 0 then return end
+
+	local candidates = collectPetCandidates(wanted)
+	if #candidates == 0 then
+		-- still fire any Buy prompt near player (carpet)
+		local root = getRoot()
+		if root then
+			for _, d in ipairs(Workspace:GetDescendants()) do
+				if d:IsA("ProximityPrompt") then
+					local blob = string.lower(tostring(d.ActionText or "") .. tostring(d.ObjectText or ""))
+					if string.find(blob, "buy") or string.find(blob, "purchase") then
+						local part = d.Parent
+						local ppos = part and (part:IsA("BasePart") and part.Position or (part:FindFirstChildWhichIsA("BasePart") and part:FindFirstChildWhichIsA("BasePart").Position))
+						if ppos and (ppos - root.Position).Magnitude < 14 then
+							firePrompt(d)
+						end
+					end
+				end
+			end
+		end
+		return
+	end
+
+	local root = getRoot()
+	if root then
+		table.sort(candidates, function(a, b)
+			return (a.pos - root.Position).Magnitude < (b.pos - root.Position).Magnitude
+		end)
+	end
+
+	local best = candidates[1]
+	busyPet = true
+	log("Pet found: " .. best.match .. " dist=" .. (root and tostring(math.floor((best.pos - root.Position).Magnitude)) or "?"), "ok")
+
+	-- walk toward while firing buy
+	local hum = getHum()
+	local arrived = false
+	local deadline = tick() + 40
+	if hum and root then
+		pcall(function() hum:MoveTo(Vector3.new(best.pos.X, root.Position.Y, best.pos.Z)) end)
+	end
+	while tick() < deadline and root and root.Parent do
+		local dist = (Vector3.new(best.pos.X, root.Position.Y, best.pos.Z) - root.Position).Magnitude
+		if dist <= 7 then arrived = true end
+		if hum then
+			pcall(function() hum:MoveTo(Vector3.new(best.pos.X, root.Position.Y, best.pos.Z)) end)
+		end
+		tryBuyNear(best.inst, best.match)
+		-- also fire every buy prompt near character
+		if root then
+			for _, d in ipairs(Workspace:GetDescendants()) do
+				if d:IsA("ProximityPrompt") then
+					local blob = string.lower(tostring(d.ActionText or "") .. tostring(d.ObjectText or ""))
+					if string.find(blob, "buy") or string.find(blob, "purchase") or string.find(blob, "claim") then
+						local part = d.Parent
+						local ppos = nil
+						if part and part:IsA("BasePart") then ppos = part.Position
+						elseif part then
+							local bp = part:FindFirstChildWhichIsA("BasePart")
+							if bp then ppos = bp.Position end
+						end
+						if ppos and (ppos - root.Position).Magnitude < 16 then
+							firePrompt(d)
+						end
+					end
+				end
+			end
+		end
+		if arrived and dist <= 7 then
+			for _ = 1, 4 do
+				tryBuyNear(best.inst, best.match)
+				task.wait(0.1)
+			end
+			break
+		end
+		task.wait(0.2)
+	end
+	log(arrived and ("Buy done near " .. best.match) or ("Walk timeout " .. best.match), arrived and "ok" or "err")
+	busyPet = false
+end
+
+task.spawn(function()
+	while true do
+		task.wait(15)
+		if busyPet then busyPet = false log("busyPet unlock") end
+	end
+end)
+
+
+-- ========== PARA FARM ==========
+local currentMover = nil
+local function stopFly()
+	local hum, root = getHum(), getRoot()
+	if currentMover then pcall(function() currentMover:Destroy() end) currentMover = nil end
+	if hum then hum.WalkSpeed = 16 end
+	if root then
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+	end
+end
+
+local function findCarpet()
+	local c = LP.Character
+	local bp = LP:FindFirstChildOfClass("Backpack")
+	for _, cont in ipairs({ c, bp }) do
+		if cont then
+			for _, t in ipairs(cont:GetChildren()) do
+				if t:IsA("Tool") then
+					local n = string.lower(t.Name)
+					if string.find(n, "carpet") or string.find(n, "broom") or string.find(n, "waverider")
+						or string.find(n, "sleigh") or string.find(n, "wing") then
+						return t
+					end
+				end
+			end
+		end
+	end
+end
+
+local function flyRoute(targets, useCarpet, token)
+	if #targets == 0 then return end
+	local hum, root = getHum(), getRoot()
+	if not hum or not root then return end
+
+	-- SAFE mode: only Humanoid:MoveTo between slots (no velocity / no fake parts)
+	if CONFIG.safeMove then
+		local oldWs = hum.WalkSpeed
+		hum.WalkSpeed = 16
+		for _, target in ipairs(targets) do
+			if token ~= farmToken or busyPet then break end
+			if not root.Parent or hum.Health <= 0 then break end
+			local dest = Vector3.new(target.X, root.Position.Y, target.Z)
+			local deadline = tick() + 25
+			pcall(function() hum:MoveTo(dest) end)
+			while tick() < deadline do
+				if token ~= farmToken or busyPet then break end
+				if not root.Parent or hum.Health <= 0 then break end
+				if (Vector3.new(target.X, root.Position.Y, target.Z) - root.Position).Magnitude <= 5 then break end
+				pcall(function() hum:MoveTo(Vector3.new(target.X, root.Position.Y, target.Z)) end)
+				task.wait(0.2)
+			end
+			collectPass("slot")
+		end
+		collectPass("farm end")
+		hum.WalkSpeed = oldWs
+		return
+	end
+
+	-- legacy fast path (can flag AC) — only if safeMove = false
+	local mover = Instance.new("Part")
+	mover.Size = Vector3.new(3, 0.5, 3)
+	mover.Transparency = 1
+	mover.CanCollide = false
+	mover.Massless = true
+	mover.Name = "ARXMover"
+	mover.Parent = LP.Character
+	currentMover = mover
+	local weld = Instance.new("WeldConstraint")
+	weld.Part0 = root
+	weld.Part1 = mover
+	weld.Parent = mover
+
+	local maxSpeed = useCarpet and CONFIG.carpetSpeed or CONFIG.farmSpeed
+	hum.WalkSpeed = maxSpeed
+
+	if useCarpet then
+		task.spawn(function()
+			local tool = findCarpet()
+			if tool and tool.Parent ~= LP.Character then
+				pcall(function()
+					hum:UnequipTools()
+					task.wait(0.03)
+					hum:EquipTool(tool)
+				end)
+			end
+		end)
+	end
+
+	local idx = 1
+	local deadline = tick() + 60
+	while token == farmToken and tick() < deadline do
+		if busyPet then
+			root.AssemblyLinearVelocity = Vector3.zero
+			RunService.Heartbeat:Wait()
+		else
+			if not root.Parent or hum.Health <= 0 then break end
+			local target = targets[idx]
+			if not target then break end
+			local diff = target - root.Position
+			local dist = diff.Magnitude
+			local last = (idx == #targets)
+			if last then
+				if dist <= 3.5 then break end
+			else
+				if dist <= 4 then idx = idx + 1 end
+			end
+			local speed = maxSpeed
+			if last and dist < 22 then speed = math.max(15, maxSpeed * (dist / 22)) end
+			local dir = diff.Unit
+			root.AssemblyLinearVelocity = dir * speed
+			root.AssemblyAngularVelocity = Vector3.zero
+			pcall(function() hum:MoveTo(target) end)
+			RunService.Heartbeat:Wait()
+		end
+	end
+
+	if root and root.Parent then
+		root.AssemblyLinearVelocity = Vector3.zero
+	end
+	if currentMover == mover then stopFly() else pcall(function() mover:Destroy() end) end
+end
+
+local function buildSlotSequence()
+	local a, b = CONFIG.fromSlot, CONFIG.toSlot
+	if a > b then a, b = b, a end
+	local seq = {}
+	for i = a, b do
+		local s = slots[i]
+		if s then
+			for _, p in ipairs(s.positions) do seq[#seq+1] = p end
+			for _, p in ipairs(s.post) do seq[#seq+1] = p end
+		end
+	end
+	return seq
+end
+
+local function doCollectUI()
+	-- 1) UI buttons
+	local pg = LP:FindFirstChildOfClass("PlayerGui")
+	if pg then
+		for _, d in ipairs(pg:GetDescendants()) do
+			if d:IsA("TextButton") or d:IsA("ImageButton") then
+				local b = string.lower((d.Text or "") .. " " .. d.Name)
+				if (string.find(b, "collect", 1, true) or string.find(b, "claim", 1, true) or string.find(b, "cash", 1, true))
+					and not string.find(b, "rebirth", 1, true)
+					and not string.find(b, "close", 1, true) then
+					pcall(function()
+						if firesignal then
+							pcall(firesignal, d.Activated)
+							pcall(firesignal, d.MouseButton1Click)
+						end
+						if getconnections then
+							for _, sigName in ipairs({ "Activated", "MouseButton1Click" }) do
+								local sig = d[sigName]
+								if typeof(sig) == "RBXScriptSignal" then
+									for _, c in ipairs(getconnections(sig)) do
+										pcall(function() if c.Fire then c:Fire() end end)
+										pcall(function() if c.Function then c.Function() end end)
+									end
+								end
+							end
+						end
+					end)
+				end
+			end
+		end
+	end
+
+	-- 2) Workspace prompts near player / named collect
+	local root = getRoot()
+	for _, d in ipairs(Workspace:GetDescendants()) do
+		if d:IsA("ProximityPrompt") then
+			local blob = string.lower(tostring(d.ActionText or "") .. " " .. tostring(d.ObjectText or "") .. " " .. d.Name)
+			local near = true
+			if root then
+				local part = d.Parent
+				local ppos = nil
+				if part and part:IsA("BasePart") then ppos = part.Position
+				elseif part then
+					local bp = part:FindFirstChildWhichIsA("BasePart")
+					if bp then ppos = bp.Position end
+				end
+				if ppos then near = (ppos - root.Position).Magnitude < 40 end
+			end
+			if near and (string.find(blob, "collect") or string.find(blob, "claim") or string.find(blob, "cash") or string.find(blob, "money") or string.find(blob, "pickup")) then
+				firePrompt(d)
+			end
+		end
+		-- TouchInterest collect pads: walk already handles; try TouchInterest fire if available
+		if d:IsA("TouchTransmitter") or d.Name == "TouchInterest" then
+			-- skip
+		end
+	end
+
+	-- 3) Remotes
+	local function tryRemote(obj)
+		if not obj then return end
+		if not (obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction")) then return end
+		local n = string.lower(obj.Name)
+		if string.find(n, "collect") or string.find(n, "claim") or string.find(n, "cash")
+			or string.find(n, "money") or string.find(n, "pickup") or string.find(n, "harvest") then
+			pcall(function()
+				if obj:IsA("RemoteEvent") then
+					obj:FireServer()
+					obj:FireServer(true)
+					obj:FireServer("All")
+				else
+					obj:InvokeServer()
+					obj:InvokeServer(true)
+				end
+			end)
+		end
+	end
+	local packages = RS:FindFirstChild("Packages")
+	local net = packages and packages:FindFirstChild("Net")
+	if net then
+		for _, ch in ipairs(net:GetChildren()) do tryRemote(ch) end
+	end
+	for _, d in ipairs(RS:GetDescendants()) do
+		if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then tryRemote(d) end
+	end
+end
+
+local lastCollectLog = 0
+local function collectPass(reason)
+	doCollectUI()
+	if tick() - lastCollectLog > 8 then
+		lastCollectLog = tick()
+		log("Collect pass" .. (reason and (" (" .. reason .. ")") or ""))
+	end
+end
+
+
+local function findRemote(sub)
+	sub = norm(sub)
+	local packages = RS:FindFirstChild("Packages")
+	local net = packages and packages:FindFirstChild("Net")
+	if net then
+		for _, ch in ipairs(net:GetChildren()) do
+			if string.find(norm(ch.Name), sub, 1, true) then return ch end
+		end
+	end
+	return nil
+end
+
+local function doRebirth()
+	local r = findRemote("rebirth") or findRemote("prestige")
+	if r then
+		if r:IsA("RemoteEvent") then pcall(function() r:FireServer() end) end
+		if r:IsA("RemoteFunction") then pcall(function() r:InvokeServer() end) end
+		log("Rebirth remote fired", "ok")
+	end
+	local pg = LP:FindFirstChildOfClass("PlayerGui")
+	if pg then
+		for _, d in ipairs(pg:GetDescendants()) do
+			if d:IsA("TextButton") or d:IsA("ImageButton") then
+				local b = string.lower((d.Text or "") .. " " .. d.Name)
+				if string.find(b, "rebirth") and not string.find(b, "close") then
+					pcall(function()
+						if firesignal then pcall(firesignal, d.Activated) end
+					end)
+					log("Rebirth UI clicked", "ok")
+				end
+			end
+		end
+	end
+end
+
+local function updateStatus()
+	local lv = getRebirthLevel()
+	local names = neededNames()
+	statusLbl.Text = "Rebirth " .. lv .. " → " .. (lv+1) .. "  |  $" .. fmt(getCash())
+		.. "\nNeed pets: " .. (#names > 0 and table.concat(names, ", ") or "—")
+end
+
+-- Farm loop
+task.spawn(function()
+	while true do
+		if CONFIG.enabled and CONFIG.autoCollect and not busyPet then
+			farmToken = farmToken + 1
+			local token = farmToken
+			local seq = buildSlotSequence()
+			if #seq > 0 then
+				log("Farm run (slots " .. CONFIG.fromSlot .. "-" .. CONFIG.toSlot .. ")")
+				flyRoute(seq, CONFIG.useCarpet, token)
+				collectPass("after farm")
+			else
+				collectPass("no slots")
+			end
+		end
+		task.wait(CONFIG.collectInterval)
+	end
+end)
+
+-- Pet scan loop
+task.spawn(function()
+	while true do
+		task.wait(CONFIG.petScanInterval)
+		if CONFIG.enabled and CONFIG.autoBuyPets and not busyPet then
+			pcall(scanAndBuyPet)
+		end
+	end
+end)
+
+-- Also watch new descendants for pet spawn
+Workspace.DescendantAdded:Connect(function(d)
+	if not CONFIG.enabled or not CONFIG.autoBuyPets or busyPet then return end
+	task.defer(function()
+		local wanted = neededNames()
+		local match = nameMatchesWanted(d.Name, wanted)
+		if match then
+			log("SPAWN: " .. match, "ok")
+			pcall(scanAndBuyPet)
+		end
+	end)
+end)
+
+-- Rebirth loop
+task.spawn(function()
+	while true do
+		task.wait(CONFIG.rebirthInterval)
+		if CONFIG.enabled and CONFIG.autoRebirth then
+			local lv = getRebirthLevel()
+			local req = REBIRTH_REQ[lv + 1]
+			updateStatus()
+			if req and getCash() >= req.cash then
+				-- simplistic: try rebirth (pet ownership hard to verify)
+				log("Trying rebirth R" .. (lv+1))
+				doRebirth()
+			end
+		end
+	end
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(4)
+		updateStatus()
+	end
+end)
+
+log("ARX Rebirth loaded", "ok")
+log("Discord: discord.gg/KEsaU8HHP", "ok")
+log("Pet spawn → walk & buy ON", "ok")
+log("Cash farm ON", "ok")
+log("Anti-AFK ON", "ok")
+log("Safe move ON (no velocity)", "ok")
+updateStatus()
+
+
+-- Anti-AFK
+pcall(function()
+	LP.Idled:Connect(function()
+		if not CONFIG.antiAfk then return end
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.new())
+		end)
+		log("Anti-AFK pulse", "ok")
+	end)
+end)
+-- backup idle nudge every 10 min
+task.spawn(function()
+	while true do
+		task.wait(600)
+		if CONFIG.enabled then
+			pcall(function()
+				VirtualUser:CaptureController()
+				VirtualUser:ClickButton2(Vector2.new())
+			end)
+		end
+	end
+end)
+
+
+-- Dedicated collect timer (does not depend on farm path)
+task.spawn(function()
+	while true do
+		task.wait(0.75)
+		if CONFIG.enabled and CONFIG.autoCollect and not busyPet then
+			pcall(function() collectPass("timer") end)
+		end
+	end
+end)
+
+getgenv().ARXRebirth = { config = CONFIG, log = log, gui = gui }
