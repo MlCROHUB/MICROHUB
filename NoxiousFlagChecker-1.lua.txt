@@ -1,0 +1,451 @@
+--[[
+  Noxious Flag Checker — standalone
+  Controller redeem only. Same flag logic as NoxiousHub.
+]]
+
+local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
+local lp = Players.LocalPlayer
+if not lp then return end
+
+local ST = {
+    _flagCheckActive = false,
+    _flagCheckCooldown = 0,
+    _legitCache = {},
+}
+
+local function getAccountAgeDays()
+    local age = tonumber(lp.AccountAge)
+    if age then return math.floor(age) end
+    return nil
+end
+
+local function formatAccountInfoLine()
+    local days = getAccountAgeDays()
+    if days ~= nil then
+        return "Account age: " .. tostring(days) .. " day" .. (days == 1 and "" or "s")
+    end
+    return "Account age: ?"
+end
+
+local function protectGui(gui)
+    pcall(function()
+        if type(gethui) == "function" then
+            gui.Parent = gethui()
+        else
+            gui.Parent = CoreGui
+        end
+    end)
+    if not gui.Parent then
+        gui.Parent = lp:WaitForChild("PlayerGui")
+    end
+end
+
+-- minimal controller redeem (Codes UI)
+local function typeAndSubmitCode(code)
+    code = tostring(code or ""):gsub("%s+", ""):upper():gsub("[^%w_%-]", "")
+    if code == "" then return false, "bad" end
+    local pg = lp:FindFirstChild("PlayerGui") or lp:FindFirstChildOfClass("PlayerGui")
+    if not pg then return false, "nogui" end
+    local codes = pg:FindFirstChild("Codes")
+    if not codes then return false, "nogui" end
+    pcall(function() codes.Enabled = true end)
+    local cache = ST._legitCache
+    local box, btn = cache.box, cache.btn
+    if not (box and box.Parent and btn and btn.Parent) then
+        box, btn = nil, nil
+        for _, d in ipairs(codes:GetDescendants()) do
+            if not box and d:IsA("TextBox") then box = d end
+            if not btn and (d:IsA("TextButton") or d:IsA("ImageButton") or d:IsA("GuiButton")) then
+                local n = (d.Name or ""):lower()
+                if n == "confirm" or n == "submit" or n == "redeem"
+                    or n:find("confirm", 1, true) or n:find("submit", 1, true) or n:find("redeem", 1, true) then
+                    btn = d
+                end
+            end
+            if box and btn then break end
+        end
+        if box and not btn then
+            for _, d in ipairs(codes:GetDescendants()) do
+                if d:IsA("TextButton") or d:IsA("ImageButton") or d:IsA("GuiButton") then
+                    btn = d
+                    break
+                end
+            end
+        end
+        cache.box, cache.btn = box, btn
+    end
+    if not (box and btn) then return false, "nogui" end
+    box.Text = code
+    local fs = firesignal or (debug and debug.firesignal)
+    if type(fs) == "function" then
+        pcall(fs, box.FocusLost, true)
+    end
+    pcall(function()
+        btn.Active = true
+        if btn.Activate then btn:Activate() end
+    end)
+    task.defer(function()
+        pcall(function() if box and box.Parent then box.Text = "" end end)
+    end)
+    return true, "sent"
+end
+
+local function showFlagCheckingUI(show)
+    pcall(function()
+        local parent = nil
+        pcall(function() if type(gethui) == "function" then parent = gethui() end end)
+        if not parent then
+            parent = lp:FindFirstChild("PlayerGui") or CoreGui
+        end
+        local old = parent:FindFirstChild("NoxiousFlagCheckHUD")
+        if old then old:Destroy() end
+        if show ~= true then return end
+
+        local gui = Instance.new("ScreenGui")
+        gui.Name = "NoxiousFlagCheckHUD"
+        gui.ResetOnSpawn = false
+        gui.IgnoreGuiInset = true
+        gui.DisplayOrder = 100000
+        gui.Parent = parent
+
+        local card = Instance.new("Frame")
+        card.Name = "Card"
+        card.AnchorPoint = Vector2.new(0.5, 0)
+        card.Position = UDim2.new(0.5, 0, 0, 18)
+        card.Size = UDim2.new(0, 380, 0, 78)
+        card.BackgroundColor3 = Color3.fromRGB(12, 28, 18)
+        card.BackgroundTransparency = 0.08
+        card.BorderSizePixel = 0
+        card.Parent = gui
+        Instance.new("UICorner", card).CornerRadius = UDim.new(0, 14)
+
+        local stroke = Instance.new("UIStroke")
+        stroke.Color = Color3.fromRGB(80, 220, 120)
+        stroke.Thickness = 1.2
+        stroke.Transparency = 0.25
+        stroke.Parent = card
+
+        local title = Instance.new("TextLabel")
+        title.BackgroundTransparency = 1
+        title.Position = UDim2.fromOffset(16, 8)
+        title.Size = UDim2.new(1, -32, 0, 22)
+        title.Font = Enum.Font.GothamBlack
+        title.TextSize = 16
+        title.TextXAlignment = Enum.TextXAlignment.Left
+        title.TextColor3 = Color3.fromRGB(100, 255, 150)
+        title.Text = "FLAG CHECK"
+        title.Parent = card
+
+        local sub = Instance.new("TextLabel")
+        sub.Name = "Sub"
+        sub.BackgroundTransparency = 1
+        sub.Position = UDim2.fromOffset(16, 32)
+        sub.Size = UDim2.new(1, -32, 0, 36)
+        sub.Font = Enum.Font.GothamMedium
+        sub.TextSize = 13
+        sub.TextWrapped = true
+        sub.TextXAlignment = Enum.TextXAlignment.Left
+        sub.TextYAlignment = Enum.TextYAlignment.Top
+        sub.TextColor3 = Color3.fromRGB(210, 235, 215)
+        sub.Text = formatAccountInfoLine() .. "\nChecking… ~35s"
+        sub.Parent = card
+
+        local barBg = Instance.new("Frame")
+        barBg.Position = UDim2.new(0, 0, 1, -3)
+        barBg.Size = UDim2.new(1, 0, 0, 3)
+        barBg.BackgroundColor3 = Color3.fromRGB(30, 50, 35)
+        barBg.BorderSizePixel = 0
+        barBg.Parent = card
+
+        local bar = Instance.new("Frame")
+        bar.Size = UDim2.new(0.15, 0, 1, 0)
+        bar.BackgroundColor3 = Color3.fromRGB(80, 220, 120)
+        bar.BorderSizePixel = 0
+        bar.Parent = barBg
+
+        task.spawn(function()
+            local t0 = tick()
+            while gui.Parent and ST._flagCheckActive do
+                local p = (tick() - t0) / 40
+                if p > 1 then p = 1 end
+                bar.Size = UDim2.new(0.15 + p * 0.85, 0, 1, 0)
+                task.wait(0.1)
+            end
+        end)
+    end)
+end
+
+local function showFlaggedBanner(flagged, ms, slowN, total, codeList, timeList, slowMs)
+    pcall(function()
+        local parent = nil
+        pcall(function() if type(gethui) == "function" then parent = gethui() end end)
+        if not parent then parent = CoreGui end
+        local old = parent:FindFirstChild("NoxiousFlagCheckBanner")
+        if old then old:Destroy() end
+
+        local gui = Instance.new("ScreenGui")
+        gui.Name = "NoxiousFlagCheckBanner"
+        gui.ResetOnSpawn = false
+        gui.IgnoreGuiInset = true
+        gui.DisplayOrder = 99999
+        gui.Parent = parent
+
+        local bg = Instance.new("Frame")
+        bg.Size = UDim2.fromScale(1, 1)
+        bg.BackgroundColor3 = flagged and Color3.fromRGB(80, 0, 0) or Color3.fromRGB(0, 40, 20)
+        bg.BackgroundTransparency = 0.25
+        bg.BorderSizePixel = 0
+        bg.Parent = gui
+
+        local box = Instance.new("Frame")
+        box.Size = UDim2.new(0.86, 0, 0, 280)
+        box.Position = UDim2.new(0.07, 0, 0.28, 0)
+        box.BackgroundColor3 = flagged and Color3.fromRGB(140, 10, 10) or Color3.fromRGB(10, 90, 45)
+        box.BorderSizePixel = 0
+        box.Parent = bg
+        Instance.new("UICorner", box).CornerRadius = UDim.new(0, 16)
+
+        local title = Instance.new("TextLabel")
+        title.Size = UDim2.new(1, -20, 0, 70)
+        title.Position = UDim2.new(0, 10, 0, 20)
+        title.BackgroundTransparency = 1
+        title.Font = Enum.Font.GothamBlack
+        title.TextSize = 42
+        title.TextColor3 = Color3.new(1, 1, 1)
+        title.TextStrokeTransparency = 0.4
+        title.Text = flagged and "UR ACCOUNT IS FLAGGED" or "NOT FLAGGED"
+        title.Parent = box
+
+        local sub = Instance.new("TextLabel")
+        sub.Size = UDim2.new(1, -20, 0, 36)
+        sub.Position = UDim2.new(0, 10, 0, 92)
+        sub.BackgroundTransparency = 1
+        sub.Font = Enum.Font.GothamBold
+        sub.TextSize = 18
+        sub.TextColor3 = Color3.fromRGB(240, 240, 240)
+        local slowTxt = (slowN and total) and (tostring(slowN) .. "/" .. tostring(total) .. " redeems over 1.70s (worst " .. string.format("%.2fs", (ms or 0) / 1000) .. ")") or ""
+        sub.Text = flagged
+            and ("FLAGGED — " .. slowTxt .. " (more slow than fast)")
+            or ("NOT FLAGGED — " .. slowTxt)
+        sub.Parent = box
+
+        local info = Instance.new("TextLabel")
+        info.Size = UDim2.new(1, -20, 0, 28)
+        info.Position = UDim2.new(0, 10, 0, 128)
+        info.BackgroundTransparency = 1
+        info.Font = Enum.Font.GothamMedium
+        info.TextSize = 16
+        info.TextColor3 = Color3.fromRGB(200, 230, 210)
+        info.Text = formatAccountInfoLine()
+        info.Parent = box
+
+        if type(codeList) == "table" and type(timeList) == "table" then
+            local lines = {}
+            for i, c in ipairs(codeList) do
+                local t = tonumber(timeList[i]) or 0
+                local slow = t > (slowMs or 1700)
+                lines[#lines + 1] = string.format('<font color="%s">%s  %.2fs</font>',
+                    slow and "#FF5A5A" or "#6BE58F", tostring(c):upper(), t / 1000)
+            end
+            local res = Instance.new("TextLabel")
+            res.BackgroundTransparency = 1
+            res.Position = UDim2.new(0, 10, 0, 160)
+            res.Size = UDim2.new(1, -20, 0, 92)
+            res.Font = Enum.Font.GothamBlack
+            res.TextSize = 20
+            res.RichText = true
+            res.TextWrapped = true
+            res.TextYAlignment = Enum.TextYAlignment.Top
+            res.TextColor3 = Color3.new(1, 1, 1)
+            res.Text = table.concat(lines, "\n")
+            res.Parent = box
+        end
+
+        task.delay(12, function()
+            pcall(function() gui:Destroy() end)
+        end)
+    end)
+end
+
+local function isReply(text)
+    if type(text) ~= "string" or text == "" then return false end
+    local l = text:lower()
+    return l:find("sold out", 1, true) or l:find("soldout", 1, true)
+        or l:find("invalid", 1, true) or l:find("already redeemed", 1, true)
+        or l:find("expired", 1, true) or l:find("not found", 1, true)
+        or l:find("redeemed successfully", 1, true) or l:find("code redeemed", 1, true)
+        or l:find("try again", 1, true) or l:find("rate limit", 1, true)
+        or l:find("spawned", 1, true) or l:find("restricted", 1, true)
+end
+
+local function collectReplySnapshot()
+    local snap = {}
+    local pg = lp:FindFirstChild("PlayerGui") or lp:FindFirstChildOfClass("PlayerGui")
+    if not pg then return snap end
+    for _, d in ipairs(pg:GetDescendants()) do
+        if d:IsA("TextLabel") or d:IsA("TextButton") then
+            local t = d.Text
+            if type(t) == "string" and t ~= "" then snap[d] = t end
+        end
+    end
+    return snap
+end
+
+local function findNewReply(beforeSnap)
+    local pg = lp:FindFirstChild("PlayerGui") or lp:FindFirstChildOfClass("PlayerGui")
+    if not pg then return nil end
+    for _, d in ipairs(pg:GetDescendants()) do
+        if d:IsA("TextLabel") or d:IsA("TextButton") then
+            local t = d.Text
+            if type(t) == "string" and t ~= "" and isReply(t) then
+                if beforeSnap[d] ~= t then
+                    return t
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function runFlagCheck()
+    if ST._flagCheckActive then return end
+    if ST._flagCheckCooldown and tick() < ST._flagCheckCooldown then return end
+    ST._flagCheckCooldown = tick() + 45
+    ST._flagCheckActive = true
+    showFlagCheckingUI(true)
+
+    local codes = { "nova", "dragon", "sammy", "divinecursed" }
+    local SLOW_MS, GAP = 1700, 10
+    local slowN = 0
+    local times = {}
+    local flagged = false
+    local worstMs = 0
+
+    for i, code in ipairs(codes) do
+        local before = collectReplySnapshot()
+        local t0 = tick()
+        pcall(typeAndSubmitCode, code)
+        local feedback = nil
+        local deadline = t0 + 8
+        while tick() < deadline do
+            feedback = findNewReply(before)
+            if feedback then break end
+            task.wait(0.05)
+        end
+        local ms = math.floor((tick() - t0) * 1000)
+        times[i] = ms
+        if ms > worstMs then worstMs = ms end
+        if (not feedback) or ms > SLOW_MS then
+            slowN = slowN + 1
+        end
+        flagged = slowN > (i - slowN)
+        if i < #codes then
+            task.wait(GAP)
+        end
+    end
+
+    ST._flagCheckActive = false
+    showFlagCheckingUI(false)
+    showFlaggedBanner(flagged, worstMs, slowN, #codes, codes, times, SLOW_MS)
+    return not flagged, worstMs
+end
+
+-- ===== UI =====
+local function buildUI()
+    local old = CoreGui:FindFirstChild("NoxiousFlagCheckerUI")
+    if old then old:Destroy() end
+    pcall(function()
+        local g = typeof(gethui) == "function" and gethui()
+        if g then
+            local o = g:FindFirstChild("NoxiousFlagCheckerUI")
+            if o then o:Destroy() end
+        end
+    end)
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "NoxiousFlagCheckerUI"
+    gui.ResetOnSpawn = false
+    gui.IgnoreGuiInset = true
+    gui.DisplayOrder = 50
+    protectGui(gui)
+
+    local win = Instance.new("Frame")
+    win.Name = "Window"
+    win.Size = UDim2.fromOffset(280, 120)
+    win.Position = UDim2.new(0.5, -140, 0.15, 0)
+    win.BackgroundColor3 = Color3.fromRGB(12, 28, 18)
+    win.BackgroundTransparency = 0.05
+    win.BorderSizePixel = 0
+    win.Parent = gui
+    Instance.new("UICorner", win).CornerRadius = UDim.new(0, 14)
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(80, 220, 120)
+    stroke.Thickness = 1.2
+    stroke.Transparency = 0.3
+    stroke.Parent = win
+
+    local title = Instance.new("TextLabel")
+    title.BackgroundTransparency = 1
+    title.Position = UDim2.fromOffset(14, 10)
+    title.Size = UDim2.new(1, -28, 0, 22)
+    title.Font = Enum.Font.GothamBlack
+    title.TextSize = 15
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.TextColor3 = Color3.fromRGB(100, 255, 150)
+    title.Text = "NOXIOUS FLAG CHECKER"
+    title.Parent = win
+
+    local age = Instance.new("TextLabel")
+    age.BackgroundTransparency = 1
+    age.Position = UDim2.fromOffset(14, 34)
+    age.Size = UDim2.new(1, -28, 0, 18)
+    age.Font = Enum.Font.GothamMedium
+    age.TextSize = 12
+    age.TextXAlignment = Enum.TextXAlignment.Left
+    age.TextColor3 = Color3.fromRGB(180, 210, 190)
+    age.Text = formatAccountInfoLine()
+    age.Parent = win
+
+    local btn = Instance.new("TextButton")
+    btn.Name = "FlagCheckBtn"
+    btn.Size = UDim2.new(1, -28, 0, 40)
+    btn.Position = UDim2.fromOffset(14, 62)
+    btn.BackgroundColor3 = Color3.fromRGB(40, 160, 90)
+    btn.BorderSizePixel = 0
+    btn.Font = Enum.Font.GothamBlack
+    btn.TextSize = 16
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.Text = "FLAG CHECK"
+    btn.AutoButtonColor = true
+    btn.Parent = win
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 10)
+
+    btn.MouseButton1Click:Connect(function()
+        if ST._flagCheckActive then return end
+        task.spawn(runFlagCheck)
+    end)
+
+    -- drag
+    local dragging, dragStart, startPos
+    title.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = win.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end)
+    game:GetService("UserInputService").InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local d = input.Position - dragStart
+            win.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end)
+end
+
+buildUI()
+print("[NoxiousFlagChecker] ready")
