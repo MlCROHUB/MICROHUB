@@ -473,7 +473,7 @@ end
 local function notifyRoblox()
 	pcall(function()
 		StarterGui:SetCore("SendNotification", {
-			Title = "Sniper",
+			Title = config.themeName == "Christmas" and "Sniper 🎄" or "Sniper",
 			Text = "Code redeemed - " .. runtime.lastBrainrot,
 			Duration = 5,
 		})
@@ -1558,16 +1558,39 @@ local function addConsole(parent, title, height, placeholder)
 end
 
 --==============================================================
--- Christmas decorations (snow, lights, frost)
+-- Christmas decorations (snow, lights, ornaments, candy cane)
 --==============================================================
-local SNOW_COUNT = 38
+local SNOW_LAYERS = {
+	-- far / mid / near: smaller + slower + fainter in the back
+	{ count = 26, size = { 1, 2 }, speed = { 14, 26 }, alpha = { 0.55, 0.75 }, sway = { 3, 8 }, depth = 0.4 },
+	{ count = 22, size = { 2, 4 }, speed = { 30, 52 }, alpha = { 0.30, 0.55 }, sway = { 6, 14 }, depth = 0.8 },
+	{ count = 12, size = { 4, 7 }, speed = { 60, 95 }, alpha = { 0.12, 0.35 }, sway = { 10, 22 }, depth = 1.4 },
+}
+local CRYSTAL_COUNT = 7
+local SPARKLE_COUNT = 10
 local BULB_COUNT = 16
+local CHRISTMAS_RED = Color3.fromRGB(235, 64, 72)
 local BULB_COLORS = {
 	Color3.fromRGB(255, 85, 85),
 	Color3.fromRGB(255, 215, 90),
 	Color3.fromRGB(90, 230, 130),
 	Color3.fromRGB(110, 170, 255),
 }
+local ORNAMENTS = {
+	{ x = 214, length = 14, size = 11, color = Color3.fromRGB(235, 64, 72) },
+	{ x = 246, length = 20, size = 12, color = Color3.fromRGB(255, 214, 120) },
+	{ x = 280, length = 12, size = 10, color = Color3.fromRGB(110, 170, 255) },
+}
+
+local function daysUntilChristmas()
+	local now = os.time()
+	local year = os.date("*t", now).year
+	local target = os.time({ year = year, month = 12, day = 25, hour = 0 })
+	if now > target + 86400 then
+		target = os.time({ year = year + 1, month = 12, day = 25, hour = 0 })
+	end
+	return math.max(0, math.ceil((target - now) / 86400))
+end
 
 function snowFx.build(parent)
 	local rng = Random.new()
@@ -1583,24 +1606,49 @@ function snowFx.build(parent)
 		ZIndex = 20,
 	}, parent)
 
-	-- frosted edge at the bottom of the window
-	local frost = make("Frame", {
-		AnchorPoint = Vector2.new(0, 1),
+	-- snow drifts piled along the bottom edge (back row, then front row)
+	local function addDrift(color, transparency, centerY, minHeight, maxHeight)
+		local x = -20
+		while x < width + 30 do
+			local mound = make("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				BackgroundColor3 = color,
+				BackgroundTransparency = transparency,
+				BorderSizePixel = 0,
+				Position = UDim2.fromOffset(x, centerY),
+				Size = UDim2.fromOffset(rng:NextInteger(56, 92), rng:NextInteger(minHeight, maxHeight)),
+				ZIndex = 20,
+			}, layer)
+			circle(mound)
+			x += rng:NextInteger(28, 44)
+		end
+	end
+	addDrift(Color3.fromRGB(196, 216, 236), 0.25, height + 1, 22, 28)
+	addDrift(Color3.fromRGB(246, 249, 255), 0.12, height + 7, 20, 26)
+
+	-- candy cane stripe under the title bar
+	local candy = make("Frame", {
 		BackgroundColor3 = WHITE,
 		BorderSizePixel = 0,
-		Position = UDim2.fromScale(0, 1),
-		Size = UDim2.new(1, 0, 0, 22),
+		ClipsDescendants = true,
+		Name = "CandyCane",
+		Position = UDim2.fromOffset(0, TITLE_HEIGHT - 4),
+		Size = UDim2.fromOffset(width, 4),
 		ZIndex = 20,
 	}, layer)
-	make("UIGradient", {
-		Rotation = 90,
-		Transparency = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 1),
-			NumberSequenceKeypoint.new(1, 0.55),
-		}),
-	}, frost)
+	for index = 0, math.floor(width / 8) + 2 do
+		make("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundColor3 = index % 2 == 0 and CHRISTMAS_RED or WHITE,
+			BorderSizePixel = 0,
+			Position = UDim2.fromOffset(index * 8, 2),
+			Rotation = 40,
+			Size = UDim2.fromOffset(6.5, 14),
+			ZIndex = 20,
+		}, candy)
+	end
 
-	-- snowflakes
+	-- falling snow: 3 parallax layers + spinning crystals + twinkles
 	local snowHolder = make("Frame", {
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
@@ -1610,28 +1658,83 @@ function snowFx.build(parent)
 	}, layer)
 
 	local flakes = {}
-	for index = 1, SNOW_COUNT do
-		local size = rng:NextInteger(2, 5)
+	for _, spec in ipairs(SNOW_LAYERS) do
+		for _ = 1, spec.count do
+			local size = rng:NextInteger(spec.size[1], spec.size[2])
+			local frame = make("Frame", {
+				BackgroundColor3 = WHITE,
+				BackgroundTransparency = rng:NextNumber(spec.alpha[1], spec.alpha[2]),
+				BorderSizePixel = 0,
+				Size = UDim2.fromOffset(size, size),
+				ZIndex = 20,
+			}, snowHolder)
+			circle(frame)
+			flakes[#flakes + 1] = {
+				frame = frame,
+				x = rng:NextNumber(0, width),
+				y = rng:NextNumber(0, height),
+				speed = rng:NextNumber(spec.speed[1], spec.speed[2]),
+				sway = rng:NextNumber(spec.sway[1], spec.sway[2]),
+				phase = rng:NextNumber(0, math.pi * 2),
+				rate = rng:NextNumber(0.6, 1.6),
+				depth = spec.depth,
+			}
+		end
+	end
+
+	for _ = 1, CRYSTAL_COUNT do
+		local size = rng:NextInteger(10, 16)
 		local frame = make("Frame", {
-			BackgroundColor3 = WHITE,
-			BackgroundTransparency = rng:NextNumber(0.15, 0.5),
+			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			Size = UDim2.fromOffset(size, size),
 			ZIndex = 20,
 		}, snowHolder)
-		circle(frame)
-		flakes[index] = {
+		for arm = 0, 2 do
+			make("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				BackgroundColor3 = WHITE,
+				BackgroundTransparency = 0.2,
+				BorderSizePixel = 0,
+				Position = UDim2.fromScale(0.5, 0.5),
+				Rotation = arm * 60,
+				Size = UDim2.new(1, 0, 0, 1),
+				ZIndex = 20,
+			}, frame)
+		end
+		flakes[#flakes + 1] = {
 			frame = frame,
 			x = rng:NextNumber(0, width),
 			y = rng:NextNumber(0, height),
-			speed = 18 + size * 9 + rng:NextNumber(0, 14),
-			sway = rng:NextNumber(6, 18),
+			speed = rng:NextNumber(34, 58),
+			sway = rng:NextNumber(8, 18),
 			phase = rng:NextNumber(0, math.pi * 2),
-			rate = rng:NextNumber(0.6, 1.6),
+			rate = rng:NextNumber(0.6, 1.4),
+			depth = 1.2,
+			angle = rng:NextNumber(0, 180),
+			spin = rng:NextNumber(-60, 60),
 		}
 	end
 
-	-- string of lights along the top
+	local sparkles = {}
+	for index = 1, SPARKLE_COUNT do
+		local size = rng:NextInteger(3, 5)
+		sparkles[index] = {
+			frame = make("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				BackgroundColor3 = index % 2 == 0 and Color3.fromRGB(255, 226, 140) or WHITE,
+				BorderSizePixel = 0,
+				Position = UDim2.fromOffset(rng:NextInteger(16, width - 16), rng:NextInteger(30, height - 40)),
+				Rotation = 45,
+				Size = UDim2.fromOffset(size, size),
+				ZIndex = 20,
+			}, snowHolder),
+			phase = rng:NextNumber(0, math.pi * 2),
+			rate = rng:NextNumber(1.2, 2.6),
+		}
+	end
+
+	-- string of lights + ornaments along the top
 	local lights = make("Frame", {
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
@@ -1664,16 +1767,65 @@ function snowFx.build(parent)
 	local bulbs = {}
 	for index = 0, BULB_COUNT do
 		local x = 20 + index * (width - 40) / BULB_COUNT
+		local color = BULB_COLORS[index % #BULB_COLORS + 1]
+		local halo = make("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundColor3 = color,
+			BackgroundTransparency = 0.8,
+			BorderSizePixel = 0,
+			Position = UDim2.fromOffset(x, wireY(x) + 4),
+			Size = UDim2.fromOffset(17, 17),
+			ZIndex = 21,
+		}, lights)
+		circle(halo)
 		local bulb = make("Frame", {
 			AnchorPoint = Vector2.new(0.5, 0),
-			BackgroundColor3 = BULB_COLORS[index % #BULB_COLORS + 1],
+			BackgroundColor3 = color,
 			BorderSizePixel = 0,
 			Position = UDim2.fromOffset(x, wireY(x)),
 			Size = UDim2.fromOffset(6, 8),
 			ZIndex = 22,
 		}, lights)
 		corner(bulb, 3)
-		bulbs[#bulbs + 1] = bulb
+		bulbs[#bulbs + 1] = { frame = bulb, halo = halo }
+	end
+
+	local ornaments = {}
+	for index, spec in ipairs(ORNAMENTS) do
+		local holder = make("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Position = UDim2.fromOffset(spec.x, wireY(spec.x)),
+			Size = UDim2.fromOffset(spec.size + 6, (spec.length + spec.size) * 2),
+			ZIndex = 22,
+		}, lights)
+		make("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0),
+			BackgroundColor3 = Color3.fromRGB(225, 225, 210),
+			BorderSizePixel = 0,
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(1, spec.length),
+			ZIndex = 22,
+		}, holder)
+		local ball = make("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0),
+			BackgroundColor3 = spec.color,
+			BorderSizePixel = 0,
+			Position = UDim2.new(0.5, 0, 0.5, spec.length),
+			Size = UDim2.fromOffset(spec.size, spec.size),
+			ZIndex = 22,
+		}, holder)
+		circle(ball)
+		circle(make("Frame", {
+			BackgroundColor3 = WHITE,
+			BackgroundTransparency = 0.35,
+			BorderSizePixel = 0,
+			Position = UDim2.fromOffset(spec.size * 0.2, spec.size * 0.18),
+			Size = UDim2.fromOffset(spec.size * 0.28, spec.size * 0.28),
+			ZIndex = 23,
+		}, ball))
+		ornaments[#ornaments + 1] = { frame = holder, phase = index * 1.7 }
 	end
 
 	local clock = 0
@@ -1683,19 +1835,41 @@ function snowFx.build(parent)
 			return
 		end
 		clock += deltaTime
+
 		if snowHolder.Visible then
+			local wind = (math.sin(clock * 0.35) + math.sin(clock * 0.13 + 1)) * 0.5
 			for _, flake in ipairs(flakes) do
 				flake.y += flake.speed * deltaTime
-				if flake.y > height + 6 then
-					flake.y = -8
+				flake.x += wind * 16 * flake.depth * deltaTime
+				if flake.y > height + 8 then
+					flake.y = -10
 					flake.x = rng:NextNumber(0, width)
+				end
+				if flake.x < -20 then
+					flake.x += width + 40
+				elseif flake.x > width + 20 then
+					flake.x -= width + 40
 				end
 				local x = flake.x + math.sin(clock * flake.rate + flake.phase) * flake.sway
 				flake.frame.Position = UDim2.fromOffset(math.floor(x + 0.5), math.floor(flake.y + 0.5))
+				if flake.spin then
+					flake.frame.Rotation = flake.angle + clock * flake.spin
+				end
+			end
+			for _, sparkle in ipairs(sparkles) do
+				local twinkle = math.max(0, math.sin(clock * sparkle.rate + sparkle.phase))
+				sparkle.frame.BackgroundTransparency = 1 - twinkle * 0.85
 			end
 		end
+
 		for index, bulb in ipairs(bulbs) do
-			bulb.BackgroundTransparency = 0.5 * (0.5 + 0.5 * math.sin(clock * 2.4 + index * 1.1))
+			local glow = 0.5 + 0.5 * math.sin(clock * 3 - index * 0.7)
+			bulb.frame.BackgroundTransparency = 0.5 * (1 - glow)
+			bulb.halo.BackgroundTransparency = 0.92 - 0.2 * glow
+		end
+
+		for _, ornament in ipairs(ornaments) do
+			ornament.frame.Rotation = math.sin(clock * 1.3 + ornament.phase) * 10
 		end
 	end
 
@@ -1708,6 +1882,17 @@ function snowFx.build(parent)
 		end
 		if refs.reopen then
 			refs.reopen.Text = on and "🎄" or "SN"
+		end
+		if refs.countdown then
+			refs.countdown.Visible = on
+			if on then
+				local days = daysUntilChristmas()
+				if days == 0 then
+					refs.countdown.Text = "Merry Christmas! 🎅"
+				else
+					refs.countdown.Text = string.format("🎁 %d day%s\nuntil Christmas", days, days == 1 and "" or "s")
+				end
+			end
 		end
 	end
 end
@@ -1722,6 +1907,9 @@ local function applyTheme(name)
 	refreshTheme(true)
 	snowFx.refresh()
 	saveConfig()
+	if name == "Christmas" then
+		log("Merry Christmas! Snow and lights are on", "ok")
+	end
 end
 
 local function resetMenuSettings()
@@ -2415,6 +2603,13 @@ local function initialize()
 	local versionLabel = createLabel(sidebar, "v" .. VERSION, 11, "muted", Enum.Font.Gotham, Enum.TextXAlignment.Center)
 	versionLabel.Position = UDim2.new(0, 0, 1, -28)
 	versionLabel.Size = UDim2.new(1, 0, 0, 18)
+
+	refs.countdown = createLabel(sidebar, "", 11, "accent2", Enum.Font.GothamMedium, Enum.TextXAlignment.Center)
+	refs.countdown.Position = UDim2.new(0, 4, 1, -84)
+	refs.countdown.Size = UDim2.new(1, -8, 0, 44)
+	refs.countdown.TextWrapped = true
+	refs.countdown.TextTruncate = Enum.TextTruncate.None
+	refs.countdown.Visible = false
 
 	local contentFrame = make("Frame", {
 		BackgroundTransparency = 1,
