@@ -1,0 +1,958 @@
+--// made by claude
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local ProximityPromptService = game:GetService("ProximityPromptService")
+
+--// CONFIG ---------------------------------------------------------
+local IMAGE_ID = 10442802372        -- number, "123", or "rbxassetid://123" all work
+local IMAGE_TRANSPARENCY = 0.5      -- 0 = solid, 1 = invisible
+local GUI_SCALE = 1                 -- default size
+local SCALE_MIN, SCALE_MAX = 0.5, 1.5
+
+-- PRESETS: only editable here in the source
+local PRESETS = {
+	{ name = "PRESET 1", id = 1264835064 },
+	{ name = "PRESET 2", id = 559952577 },
+	{ name = "PRESET 3", id = 4561557534 },
+	{ name = "PRESET 4", id = 218645047 },
+	{ name = "PRESET 5", id = 622228651 },
+	{ name = "PRESET 6", id = 1521636850 },
+}
+--------------------------------------------------------------------
+
+-- AUTO FARM
+local FARM_SPEED = 50        -- WalkSpeed while farming (game default is ~34, going much higher may get flagged)
+local MY_PLOT_NAME = ""        -- leave "" to auto-detect, or paste e.g. "440f4e1b-d83f-4ef0-85df-51e1284c2046"
+local PROTECT_EXISTING = true  -- don't sell brainrots that were already in your base when farm started
+local SELL_INTERVAL = 2       -- seconds between sell passes
+local TRY_REMOTE_SELL = true   -- try selling from a distance first (no walking)
+local REMOTE_RANGE = 1000      -- range used for remote sell attempts
+
+local player = Players.LocalPlayer
+local enabled = false
+local anchored = false
+local alive = true
+local RETRY_DELAY = 0.3
+local BUY_WORDS = { "buy", "purchase" }
+
+local connections = {}
+local anchorConns = {}
+local activePrompts = {}
+local savedCFrame = nil
+
+local RED = Color3.fromRGB(170, 40, 40)
+local GREEN = Color3.fromRGB(40, 170, 70)
+local DARK = Color3.fromRGB(60, 60, 70)
+local FONT = Enum.Font.Arcade
+
+local function tween(obj, t, props, style, dir)
+	local tw = TweenService:Create(obj, TweenInfo.new(t, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out), props)
+	tw:Play()
+	return tw
+end
+
+local function corner(obj, r)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = r or UDim.new(0, 8)
+	c.Parent = obj
+	return c
+end
+
+--// Image resolving (fixes decal IDs + missing prefix)
+local resolvedCache = {}
+local function resolveImage(input)
+	if input == nil then return nil end
+	local text = tostring(input)
+	if text:find("^rbxthumb") or text:find("^http") then return text end
+	local id = text:match("%d+")
+	if not id or id == "0" then return nil end
+	if resolvedCache[id] then return resolvedCache[id] end
+
+	local result
+	-- 1) decal -> real image texture (executor GetObjects)
+	local ok, objs = pcall(function() return game:GetObjects("rbxassetid://" .. id) end)
+	if ok and objs and objs[1] then
+		local obj = objs[1]
+		local tex = (obj:IsA("Decal") or obj:IsA("Texture")) and obj.Texture
+			or (obj:FindFirstChildWhichIsA("Decal", true) and obj:FindFirstChildWhichIsA("Decal", true).Texture)
+		if tex and tex ~= "" then result = tex end
+	end
+	-- 2) fallback: thumbnail works for both decal and image ids
+	if not result then
+		result = ("rbxthumb://type=Asset&id=%s&w=420&h=420"):format(id)
+	end
+	resolvedCache[id] = result
+	return result
+end
+
+--// GUI root
+local gui = Instance.new("ScreenGui")
+gui.Name = "AutoBuyGui"
+gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = (gethui and gethui()) or player:WaitForChild("PlayerGui")
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(240, 330)
+frame.Position = UDim2.new(0, 20, 0.5, -165)
+frame.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+frame.Active = true
+frame.ClipsDescendants = true
+frame.Parent = gui
+corner(frame, UDim.new(0, 10))
+
+local frameScale = Instance.new("UIScale")
+frameScale.Scale = 0
+frameScale.Parent = frame
+
+local bgImage = Instance.new("ImageLabel")
+bgImage.Size = UDim2.fromScale(1, 1)
+bgImage.BackgroundTransparency = 1
+bgImage.Image = ""
+bgImage.ImageTransparency = IMAGE_TRANSPARENCY
+bgImage.ScaleType = Enum.ScaleType.Crop
+bgImage.ZIndex = 0
+bgImage.Parent = frame
+corner(bgImage, UDim.new(0, 10))
+task.spawn(function()
+	bgImage.Image = resolveImage(IMAGE_ID) or ""
+end)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -35, 0, 30)
+title.Position = UDim2.fromOffset(10, 0)
+title.BackgroundTransparency = 1
+title.Text = "traitfarm script"
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.TextColor3 = Color3.new(1, 1, 1)
+title.Font = FONT
+title.TextSize = 15
+title.Active = true
+title.ZIndex = 2
+title.Parent = frame
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.fromOffset(24, 24)
+closeBtn.Position = UDim2.new(1, -29, 0, 4)
+closeBtn.BackgroundColor3 = DARK
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+closeBtn.Font = FONT
+closeBtn.TextSize = 14
+closeBtn.AutoButtonColor = false
+closeBtn.ZIndex = 2
+closeBtn.Parent = frame
+corner(closeBtn, UDim.new(0, 6))
+
+--// Button animations
+local function addHoverFx(b, hoverColor, baseColor)
+	local scale = Instance.new("UIScale")
+	scale.Parent = b
+	b.MouseEnter:Connect(function()
+		tween(scale, 0.15, { Scale = 1.05 })
+		if hoverColor then tween(b, 0.15, { BackgroundColor3 = hoverColor }) end
+	end)
+	b.MouseLeave:Connect(function()
+		tween(scale, 0.15, { Scale = 1 })
+		if hoverColor then tween(b, 0.15, { BackgroundColor3 = baseColor or DARK }) end
+	end)
+	b.MouseButton1Down:Connect(function() tween(scale, 0.08, { Scale = 0.92 }) end)
+	b.MouseButton1Up:Connect(function() tween(scale, 0.25, { Scale = 1.05 }, Enum.EasingStyle.Back) end)
+end
+addHoverFx(closeBtn, Color3.fromRGB(200, 50, 50))
+
+--// Tabs bar
+local tabBar = Instance.new("Frame")
+tabBar.Size = UDim2.new(1, -20, 0, 26)
+tabBar.Position = UDim2.fromOffset(10, 34)
+tabBar.BackgroundColor3 = Color3.fromRGB(35, 35, 42)
+tabBar.BackgroundTransparency = 0.2
+tabBar.ZIndex = 2
+tabBar.Parent = frame
+corner(tabBar, UDim.new(0, 6))
+
+local underline = Instance.new("Frame")
+underline.Size = UDim2.new(0.5, -10, 0, 3)
+underline.Position = UDim2.new(0, 5, 1, -4)
+underline.BackgroundColor3 = GREEN
+underline.BorderSizePixel = 0
+underline.ZIndex = 4
+underline.Parent = tabBar
+corner(underline, UDim.new(1, 0))
+
+local function makeTab(text, index)
+	local t = Instance.new("TextButton")
+	t.Size = UDim2.new(0.5, 0, 1, 0)
+	t.Position = UDim2.fromScale((index - 1) * 0.5, 0)
+	t.BackgroundTransparency = 1
+	t.Text = text
+	t.TextColor3 = index == 1 and Color3.new(1, 1, 1) or Color3.fromRGB(140, 140, 150)
+	t.Font = FONT
+	t.TextSize = 14
+	t.ZIndex = 3
+	t.Parent = tabBar
+	return t
+end
+
+local mainTab = makeTab("MAIN", 1)
+local guiTab = makeTab("GUI", 2)
+
+local container = Instance.new("Frame")
+container.Size = UDim2.new(1, 0, 1, -66)
+container.Position = UDim2.fromOffset(0, 66)
+container.BackgroundTransparency = 1
+container.ClipsDescendants = true
+container.ZIndex = 2
+container.Parent = frame
+
+local function makePage(x)
+	local p = Instance.new("Frame")
+	p.Size = UDim2.fromScale(1, 1)
+	p.Position = UDim2.fromScale(x, 0)
+	p.BackgroundTransparency = 1
+	p.ZIndex = 2
+	p.Parent = container
+	return p
+end
+
+local mainPage = makePage(0)
+local guiPage = makePage(1)
+local currentTab = 1
+
+local function switchTab(index)
+	if index == currentTab then return end
+	currentTab = index
+	local ti = 0.3
+	tween(mainPage, ti, { Position = UDim2.fromScale(index == 1 and 0 or -1, 0) })
+	tween(guiPage, ti, { Position = UDim2.fromScale(index == 2 and 0 or 1, 0) })
+	tween(underline, ti, { Position = UDim2.new((index - 1) * 0.5, 5, 1, -4) })
+	tween(mainTab, ti, { TextColor3 = index == 1 and Color3.new(1, 1, 1) or Color3.fromRGB(140, 140, 150) })
+	tween(guiTab, ti, { TextColor3 = index == 2 and Color3.new(1, 1, 1) or Color3.fromRGB(140, 140, 150) })
+end
+
+mainTab.MouseButton1Click:Connect(function() switchTab(1) end)
+guiTab.MouseButton1Click:Connect(function() switchTab(2) end)
+
+--// MAIN page
+local function makeButton(text, y, parent)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(1, -20, 0, 40)
+	b.Position = UDim2.fromOffset(10, y)
+	b.BackgroundColor3 = RED
+	b.Text = text
+	b.TextColor3 = Color3.new(1, 1, 1)
+	b.Font = FONT
+	b.TextSize = 16
+	b.AutoButtonColor = false
+	b.ZIndex = 3
+	b.Parent = parent
+	corner(b)
+	addHoverFx(b)
+	return b
+end
+
+local button = makeButton("AUTO BUY: OFF", 4, mainPage)
+local anchorBtn = makeButton("ANCHOR: OFF", 52, mainPage)
+local farmBtn = makeButton("AUTO SELL: OFF", 100, mainPage)
+
+
+local credit = Instance.new("TextLabel")
+credit.Size = UDim2.new(1, -20, 0, 16)
+credit.Position = UDim2.fromOffset(10, 148)
+credit.BackgroundTransparency = 1
+credit.Text = "made by claude, enjoy :)"
+credit.TextColor3 = Color3.fromRGB(170, 170, 180)
+credit.Font = FONT
+credit.TextSize = 11
+credit.TextXAlignment = Enum.TextXAlignment.Center
+credit.ZIndex = 3
+credit.Parent = mainPage
+
+local disclaimer = Instance.new("TextLabel")
+disclaimer.Size = UDim2.new(1, -20, 0, 16)
+disclaimer.Position = UDim2.fromOffset(10, 168)
+disclaimer.BackgroundTransparency = 1
+disclaimer.Text = "disclaimer, auto sell is very buggy"
+disclaimer.TextColor3 = Color3.fromRGB(243, 31, 31)
+disclaimer.Font = FONT
+disclaimer.TextSize = 11
+disclaimer.TextXAlignment = Enum.TextXAlignment.Center
+disclaimer.ZIndex = 3
+disclaimer.Parent = mainPage
+
+local disclaimer2 = Instance.new("TextLabel")
+disclaimer2.Size = UDim2.new(1, -20, 0, 32) -- Increased height from 16 to 32 to fit two lines
+disclaimer2.Position = UDim2.fromOffset(10, 178)
+disclaimer2.BackgroundTransparency = 1
+disclaimer2.Text = "USE A SPEED COIL OR INVIS CAPE WHEN USING AUTO SELL"
+disclaimer2.TextColor3 = Color3.fromRGB(243, 31, 31)
+disclaimer2.Font = FONT
+disclaimer2.TextSize = 15
+disclaimer2.TextWrapped = true -- Allows the text to break into multiple lines
+disclaimer2.TextXAlignment = Enum.TextXAlignment.Center
+disclaimer2.ZIndex = 3
+disclaimer2.Parent = mainPage
+
+local function setLook(b, on, label)
+	b.Text = label .. (on and ": ON" or ": OFF")
+	tween(b, 0.25, { BackgroundColor3 = on and GREEN or RED })
+end
+
+--// GUI page
+local presetStrokes = {}
+
+local function setImage(input)
+	local newImage = resolveImage(input)
+	if not newImage or bgImage.Image == newImage then return end
+	local out = tween(bgImage, 0.2, { ImageTransparency = 1 })
+	out.Completed:Wait()
+	bgImage.Image = newImage
+	tween(bgImage, 0.3, { ImageTransparency = IMAGE_TRANSPARENCY })
+end
+
+local function highlightPreset(index)
+	for i, s in ipairs(presetStrokes) do
+		tween(s, 0.2, {
+			Transparency = (i == index) and 0 or 0.6,
+			Color = (i == index) and GREEN or Color3.fromRGB(90, 90, 110),
+		})
+	end
+end
+
+-- ID box
+local idBox = Instance.new("TextBox")
+idBox.Size = UDim2.new(1, -20, 0, 28)
+idBox.Position = UDim2.fromOffset(10, 4)
+idBox.BackgroundColor3 = Color3.fromRGB(40, 40, 48)
+idBox.BackgroundTransparency = 0.2
+idBox.PlaceholderText = "IMAGE ID (ENTER)"
+idBox.Text = ""
+idBox.TextColor3 = Color3.new(1, 1, 1)
+idBox.PlaceholderColor3 = Color3.fromRGB(150, 150, 160)
+idBox.Font = FONT
+idBox.TextSize = 13
+idBox.ClearTextOnFocus = false
+idBox.ZIndex = 3
+idBox.Parent = guiPage
+corner(idBox, UDim.new(0, 6))
+local idStroke = Instance.new("UIStroke")
+idStroke.Color = Color3.fromRGB(90, 90, 110)
+idStroke.Transparency = 0.5
+idStroke.Parent = idBox
+
+idBox.Focused:Connect(function()
+	tween(idStroke, 0.2, { Transparency = 0, Color = GREEN })
+end)
+idBox.FocusLost:Connect(function(enterPressed)
+	tween(idStroke, 0.2, { Transparency = 0.5, Color = Color3.fromRGB(90, 90, 110) })
+	if enterPressed then
+		highlightPreset(nil)
+		task.spawn(setImage, idBox.Text)
+	end
+end)
+
+-- Reusable slider
+local sliders = {}
+local function makeSlider(y, onChange)
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.new(1, -20, 0, 18)
+	label.Position = UDim2.fromOffset(10, y)
+	label.BackgroundTransparency = 1
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.TextColor3 = Color3.new(1, 1, 1)
+	label.Font = FONT
+	label.TextSize = 13
+	label.ZIndex = 3
+	label.Parent = guiPage
+
+	local bar = Instance.new("Frame")
+	bar.Size = UDim2.new(1, -28, 0, 8)
+	bar.Position = UDim2.fromOffset(14, y + 24)
+	bar.BackgroundColor3 = Color3.fromRGB(50, 50, 60)
+	bar.Active = true
+	bar.ZIndex = 3
+	bar.Parent = guiPage
+	corner(bar, UDim.new(1, 0))
+
+	local fill = Instance.new("Frame")
+	fill.BackgroundColor3 = GREEN
+	fill.ZIndex = 4
+	fill.Parent = bar
+	corner(fill, UDim.new(1, 0))
+
+	local knob = Instance.new("Frame")
+	knob.Size = UDim2.fromOffset(16, 16)
+	knob.AnchorPoint = Vector2.new(0.5, 0.5)
+	knob.BackgroundColor3 = Color3.new(1, 1, 1)
+	knob.ZIndex = 5
+	knob.Parent = bar
+	corner(knob, UDim.new(1, 0))
+	local knobScale = Instance.new("UIScale")
+	knobScale.Parent = knob
+
+	local s = { bar = bar, knobScale = knobScale, sliding = false }
+	function s.set(a, instant)
+		a = math.clamp(a, 0, 1)
+		local t = instant and 0 or 0.08
+		tween(knob, t, { Position = UDim2.new(a, 0, 0.5, 0) })
+		tween(fill, t, { Size = UDim2.new(a, 0, 1, 0) })
+		onChange(a, label, instant)
+	end
+	function s.fromX(x)
+		s.set((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X)
+	end
+	table.insert(sliders, s)
+	return s
+end
+
+local transSlider = makeSlider(38, function(a, label, instant)
+	IMAGE_TRANSPARENCY = a
+	label.Text = ("TRANSPARENCY: %d%%"):format(math.floor(a * 100 + 0.5))
+	tween(bgImage, instant and 0 or 0.15, { ImageTransparency = a })
+end)
+transSlider.set(IMAGE_TRANSPARENCY, true)
+
+local scaleReady = false
+local scaleSlider = makeSlider(80, function(a, label)
+	GUI_SCALE = SCALE_MIN + (SCALE_MAX - SCALE_MIN) * a
+	label.Text = ("GUI SCALE: %d%%"):format(math.floor(GUI_SCALE * 100 + 0.5))
+	if scaleReady then tween(frameScale, 0.1, { Scale = GUI_SCALE }) end
+end)
+scaleSlider.set((GUI_SCALE - SCALE_MIN) / (SCALE_MAX - SCALE_MIN), true)
+
+-- Presets
+local presetLabel = Instance.new("TextLabel")
+presetLabel.Size = UDim2.new(1, -20, 0, 16)
+presetLabel.Position = UDim2.fromOffset(10, 122)
+presetLabel.BackgroundTransparency = 1
+presetLabel.Text = "PRESETS"
+presetLabel.TextXAlignment = Enum.TextXAlignment.Left
+presetLabel.TextColor3 = Color3.new(1, 1, 1)
+presetLabel.Font = FONT
+presetLabel.TextSize = 13
+presetLabel.ZIndex = 3
+presetLabel.Parent = guiPage
+
+local grid = Instance.new("Frame")
+grid.Size = UDim2.new(1, -20, 0, 110)
+grid.Position = UDim2.fromOffset(10, 142)
+grid.BackgroundTransparency = 1
+grid.ZIndex = 3
+grid.Parent = guiPage
+
+local layout = Instance.new("UIGridLayout")
+layout.CellSize = UDim2.new(1 / 3, -4, 0, 50)
+layout.CellPadding = UDim2.fromOffset(6, 6)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Parent = grid
+
+for i, preset in ipairs(PRESETS) do
+	local pb = Instance.new("ImageButton")
+	pb.LayoutOrder = i
+	pb.BackgroundColor3 = Color3.fromRGB(40, 40, 48)
+	pb.Image = ""
+	pb.ScaleType = Enum.ScaleType.Crop
+	pb.AutoButtonColor = false
+	pb.ZIndex = 4
+	pb.Parent = grid
+	corner(pb, UDim.new(0, 6))
+	task.spawn(function() pb.Image = resolveImage(preset.id) or "" end)
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Thickness = 2
+	stroke.Color = Color3.fromRGB(90, 90, 110)
+	stroke.Transparency = 0.6
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	stroke.Parent = pb
+	presetStrokes[i] = stroke
+
+	local name = Instance.new("TextLabel")
+	name.Size = UDim2.new(1, 0, 0, 14)
+	name.Position = UDim2.new(0, 0, 1, -14)
+	name.BackgroundColor3 = Color3.new(0, 0, 0)
+	name.BackgroundTransparency = 0.5
+	name.Text = preset.name
+	name.TextColor3 = Color3.new(1, 1, 1)
+	name.Font = FONT
+	name.TextSize = 10
+	name.ZIndex = 5
+	name.Parent = pb
+	corner(name, UDim.new(0, 6))
+
+	addHoverFx(pb)
+	pb.MouseButton1Click:Connect(function()
+		highlightPreset(i)
+		task.spawn(setImage, preset.id)
+	end)
+end
+
+--// Dragging (title moves window, bars move sliders)
+local draggingFrame = false
+local dragStart, startPos
+
+local function isPress(input)
+	return input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch
+end
+
+for _, s in ipairs(sliders) do
+	s.bar.InputBegan:Connect(function(input)
+		if isPress(input) then
+			s.sliding = true
+			tween(s.knobScale, 0.15, { Scale = 1.3 })
+			s.fromX(input.Position.X)
+		end
+	end)
+end
+
+title.InputBegan:Connect(function(input)
+	if isPress(input) then
+		draggingFrame = true
+		dragStart = input.Position
+		startPos = frame.Position
+	end
+end)
+
+table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+	if input.UserInputType ~= Enum.UserInputType.MouseMovement
+		and input.UserInputType ~= Enum.UserInputType.Touch then return end
+	for _, s in ipairs(sliders) do
+		if s.sliding then s.fromX(input.Position.X) return end
+	end
+	if draggingFrame then
+		local delta = input.Position - dragStart
+		tween(frame, 0.08, {
+			Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		})
+	end
+end))
+
+table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+	if isPress(input) then
+		for _, s in ipairs(sliders) do
+			if s.sliding then tween(s.knobScale, 0.15, { Scale = 1 }) end
+			s.sliding = false
+		end
+		draggingFrame = false
+	end
+end))
+
+--// Auto buy
+local function isBuyPrompt(prompt)
+	local text = (prompt.ActionText .. " " .. prompt.ObjectText):lower()
+	for _, word in ipairs(BUY_WORDS) do
+		if text:find(word, 1, true) then return true end
+	end
+	return false
+end
+
+local function firePrompt(prompt)
+	if fireproximityprompt then
+		fireproximityprompt(prompt)
+	else
+		prompt.HoldDuration = 0
+		prompt:InputHoldBegin()
+		task.wait()
+		prompt:InputHoldEnd()
+	end
+end
+
+local function handlePrompt(prompt)
+	if activePrompts[prompt] then return end
+	activePrompts[prompt] = true
+	task.spawn(function()
+		while alive and enabled and activePrompts[prompt] and prompt.Parent and prompt.Enabled do
+			firePrompt(prompt)
+			task.wait(RETRY_DELAY)
+		end
+		activePrompts[prompt] = nil
+	end)
+end
+
+table.insert(connections, ProximityPromptService.PromptShown:Connect(function(prompt)
+	if enabled and isBuyPrompt(prompt) then handlePrompt(prompt) end
+end))
+
+table.insert(connections, ProximityPromptService.PromptHidden:Connect(function(prompt)
+	activePrompts[prompt] = nil
+end))
+
+--// Anchor
+local function clearAnchorConns()
+	for _, c in ipairs(anchorConns) do c:Disconnect() end
+	table.clear(anchorConns)
+end
+
+local function applyAnchor(char)
+	clearAnchorConns()
+	local root = char and char:WaitForChild("HumanoidRootPart", 5)
+	if not root or not anchored then return end
+
+	savedCFrame = root.CFrame
+	root.Anchored = true
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+
+	table.insert(anchorConns, root:GetPropertyChangedSignal("Anchored"):Connect(function()
+		if anchored and not root.Anchored then root.Anchored = true end
+	end))
+
+	table.insert(anchorConns, RunService.Heartbeat:Connect(function()
+		if not root.Parent then return end
+		if (root.Position - savedCFrame.Position).Magnitude > 0.05 then
+			root.CFrame = savedCFrame
+		end
+	end))
+end
+
+local function removeAnchor()
+	clearAnchorConns()
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if root then root.Anchored = false end
+	savedCFrame = nil
+end
+
+
+--// Auto farm (walks with the real Humanoid - no CFrame tweening, no noclip)
+local PathfindingService = game:GetService("PathfindingService")
+
+local farming = false
+local farmConns = {}
+local protected = {}   -- sell prompts to never touch
+local failedUntil = {} -- brainrots we couldn't buy (no cash), skip for a bit
+local GUID = "^%x+%-%x+%-%x+%-%x+%-%x+$"
+
+local function getChar()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if hum and root and hum.Health > 0 then return char, hum, root end
+	return nil
+end
+
+local function promptPos(prompt)
+	local p = prompt and prompt.Parent
+	if not p then return nil end
+	if p:IsA("Attachment") then return p.WorldPosition end
+	if p:IsA("BasePart") then return p.Position end
+	if p:IsA("Model") then return p:GetPivot().Position end
+	return nil
+end
+
+local function flatDist(a, b)
+	return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude
+end
+
+local function findMyPlot()
+	local plots = workspace:FindFirstChild("Plots")
+	if not plots then return nil end
+	if MY_PLOT_NAME ~= "" then return plots:FindFirstChild(MY_PLOT_NAME) end
+	for _, plot in ipairs(plots:GetChildren()) do
+		local owner = plot:GetAttribute("Owner") or plot:GetAttribute("OwnerName")
+		if owner == player.Name or owner == player.UserId or owner == player.DisplayName then
+			return plot
+		end
+		for _, d in ipairs(plot:GetDescendants()) do
+			if d:IsA("TextLabel") and (d.Text:find(player.DisplayName, 1, true) or d.Text:find(player.Name, 1, true)) then
+				return plot
+			end
+		end
+	end
+	return nil
+end
+
+-- Walks like a normal player. Re-targets every 0.25s so it can follow moving brainrots.
+-- Uses pathfinding when the straight line is blocked (inside bases etc).
+local function applySpeed()
+	local _, hum = getChar()
+	if hum and hum.WalkSpeed ~= FARM_SPEED then hum.WalkSpeed = FARM_SPEED end
+end
+
+local function walkTo(getPos, stopDist, timeout)
+	local start = os.clock()
+	local lastPos, stuckTime = nil, 0
+	while farming and alive do
+		local _, hum, root = getChar()
+		local target = getPos()
+		if not hum or not target then return false end
+		applySpeed()
+		if flatDist(root.Position, target) <= stopDist then
+			hum:MoveTo(root.Position) -- stop walking
+			return true
+		end
+		if os.clock() - start > timeout then
+			hum:MoveTo(root.Position)
+			return false
+		end
+
+		-- stuck detection -> try a path
+		if lastPos and (root.Position - lastPos).Magnitude < 0.5 then
+			stuckTime += 0.25
+		else
+			stuckTime = 0
+		end
+		lastPos = root.Position
+
+		if stuckTime >= 1 then
+			stuckTime = 0
+			local path = PathfindingService:CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true })
+			local ok = pcall(function() path:ComputeAsync(root.Position, target) end)
+			if ok and path.Status == Enum.PathStatus.Success then
+				for _, wp in ipairs(path:GetWaypoints()) do
+					if not farming or not alive then return false end
+					if wp.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
+					hum:MoveTo(wp.Position)
+					local t = os.clock()
+					while farming and flatDist(root.Position, wp.Position) > 2.5 and os.clock() - t < 1.5 do
+						task.wait(0.05)
+					end
+				end
+			else
+				hum.Jump = true
+			end
+		else
+			hum:MoveTo(target)
+		end
+		task.wait(0.25)
+	end
+	return false
+end
+
+-- Tries to fire a prompt from where you stand (bigger range, no line of sight).
+-- Returns true if the prompt went away = server accepted it.
+local function fireFromRange(prompt, waitFor)
+	if not prompt or not prompt.Parent or not prompt.Enabled then return false end
+	local oldDist, oldLos = prompt.MaxActivationDistance, prompt.RequiresLineOfSight
+	pcall(function()
+		prompt.MaxActivationDistance = REMOTE_RANGE
+		prompt.RequiresLineOfSight = false
+	end)
+	firePrompt(prompt)
+	pcall(function()
+		prompt.MaxActivationDistance = oldDist
+		prompt.RequiresLineOfSight = oldLos
+	end)
+	local t = os.clock()
+	while os.clock() - t < waitFor do
+		if not prompt.Parent or not prompt.Enabled then return true end
+		task.wait(0.1)
+	end
+	return false
+end
+
+local function getCarpetPrompts()
+	local list = {}
+	local now = os.clock()
+	for _, m in ipairs(workspace:GetChildren()) do
+		if m:IsA("Model") and m.Name:match(GUID) and (failedUntil[m] or 0) < now then
+			local pp = m:FindFirstChildWhichIsA("ProximityPrompt", true)
+			if pp and pp.Enabled then table.insert(list, { model = m, prompt = pp }) end
+		end
+	end
+	return list
+end
+
+local function getSellPrompts(plot)
+	local list = {}
+	local podiums = plot and plot:FindFirstChild("AnimalPodiums")
+	if not podiums then return list end
+	for _, pod in ipairs(podiums:GetChildren()) do
+		local base = pod:FindFirstChild("Base")
+		local spawnPart = base and base:FindFirstChild("Spawn")
+		if spawnPart then
+			for _, pp in ipairs(spawnPart:GetDescendants()) do
+				if pp:IsA("ProximityPrompt") and pp.Enabled
+					and (pp.KeyboardKeyCode == Enum.KeyCode.F or pp.ActionText:lower():find("sell", 1, true)) then
+					table.insert(list, pp)
+				end
+			end
+		end
+	end
+	return list
+end
+
+local function buyOne()
+	local _, _, root = getChar()
+	if not root then return false end
+	local best, bestDist
+	for _, t in ipairs(getCarpetPrompts()) do
+		local pos = promptPos(t.prompt)
+		if pos then
+			local d = (pos - root.Position).Magnitude
+			if not bestDist or d < bestDist then best, bestDist = t, d end
+		end
+	end
+	if not best then return false end
+
+	local pp, model = best.prompt, best.model
+	local reach = math.max(pp.MaxActivationDistance * 0.7, 3)
+	if not walkTo(function() return pp.Parent and promptPos(pp) end, reach, 20) then
+		return false
+	end
+	for _ = 1, 4 do
+		if not farming or not model.Parent or not pp.Enabled then break end
+		firePrompt(pp)
+		task.wait(0.35)
+	end
+	if model.Parent and pp.Enabled then
+		failedUntil[model] = os.clock() + 10 -- probably can't afford it
+	end
+	return true
+end
+
+-- fires every unprotected sell prompt from range at once, returns the ones that didn't sell
+local function remoteSellAll(prompts)
+	local left, pending = {}, 0
+	for _, pp in ipairs(prompts) do
+		pending += 1
+		task.spawn(function()
+			if not fireFromRange(pp, 0.8) then table.insert(left, pp) end
+			pending -= 1
+		end)
+	end
+	local t = os.clock()
+	while pending > 0 and os.clock() - t < 2 do task.wait(0.05) end
+	return left
+end
+
+local function unsold(plot)
+	local list = {}
+	for _, pp in ipairs(getSellPrompts(plot)) do
+		if not protected[pp] then table.insert(list, pp) end
+	end
+	return list
+end
+
+local function sellPass(plot)
+	local list = unsold(plot)
+	if #list == 0 then return end
+	-- 1) remote sell everything at once (no walking)
+	if TRY_REMOTE_SELL then list = remoteSellAll(list) end
+	if #list == 0 or not farming then return end
+	-- 2) walk to base ONCE, then sell everything from there until it's empty
+	local first = list[1]
+	local reach = math.max(first.MaxActivationDistance * 0.7, 3)
+	if not walkTo(function() return first.Parent and promptPos(first) end, reach, 20) then return end
+	local emptyPasses = 0
+	while farming and emptyPasses < 3 do
+		list = unsold(plot)
+		if #list == 0 then
+			emptyPasses += 1 -- wait a bit in case more brainrots are still walking in
+			task.wait(0.5)
+		else
+			emptyPasses = 0
+			list = remoteSellAll(list) -- everything in base is close now, so this works
+			for _, pp in ipairs(list) do -- anything still left: step next to it
+				if not farming then return end
+				local r = math.max(pp.MaxActivationDistance * 0.7, 3)
+				if walkTo(function() return pp.Parent and promptPos(pp) end, r, 8) then
+					firePrompt(pp)
+					task.wait(0.25)
+				end
+			end
+		end
+	end
+end
+
+local normalSpeed = nil
+local function stopFarm()
+	farming = false
+	for _, c in ipairs(farmConns) do c:Disconnect() end
+	table.clear(farmConns)
+	local _, hum, root = getChar()
+	if hum then
+		hum:MoveTo(root.Position)
+		if normalSpeed then hum.WalkSpeed = normalSpeed end
+	end
+end
+
+local function startFarm()
+	local plot = findMyPlot()
+	if not plot then
+		warn("[auto sell] couldn't find your plot - set MY_PLOT_NAME in the config")
+		return false
+	end
+	if anchored then
+		anchored = false
+		setLook(anchorBtn, false, "ANCHOR")
+		removeAnchor()
+	end
+	table.clear(protected)
+	if PROTECT_EXISTING then
+		for _, pp in ipairs(getSellPrompts(plot)) do protected[pp] = true end
+	end
+	local _, hum = getChar()
+	normalSpeed = hum and hum.WalkSpeed or 34
+	farming = true
+	task.spawn(function()
+		local lastSell = 0
+		while farming and alive do
+			if getChar() then
+				local bought = buyOne()
+				if farming and os.clock() - lastSell >= SELL_INTERVAL then
+					sellPass(plot)
+					lastSell = os.clock()
+				end
+				if not bought then task.wait(0.5) end
+			else
+				task.wait(1) -- dead / respawning
+			end
+		end
+	end)
+	return true
+end
+
+
+table.insert(connections, player.CharacterAdded:Connect(function(char)
+	if anchored then task.spawn(applyAnchor, char) end
+end))
+
+--// Buttons
+button.MouseButton1Click:Connect(function()
+	enabled = not enabled
+	setLook(button, enabled, "AUTO BUY")
+	if not enabled then table.clear(activePrompts) end
+end)
+
+anchorBtn.MouseButton1Click:Connect(function()
+	if farming then stopFarm() setLook(farmBtn, false, "AUTO SELL") end
+	anchored = not anchored
+	setLook(anchorBtn, anchored, "ANCHOR")
+	if anchored then applyAnchor(player.Character) else removeAnchor() end
+end)
+
+farmBtn.MouseButton1Click:Connect(function()
+	if farming then
+		stopFarm()
+		setLook(farmBtn, false, "AUTO SELL")
+	elseif startFarm() then
+		setLook(farmBtn, true, "AUTO SELL")
+	end
+end)
+
+
+--// Open animation
+tween(frameScale, 0.4, { Scale = GUI_SCALE }, Enum.EasingStyle.Back).Completed:Connect(function()
+	scaleReady = true
+end)
+
+--// Self-destruct
+local closing = false
+closeBtn.MouseButton1Click:Connect(function()
+	if closing then return end
+	closing = true
+	alive = false
+	enabled = false
+	anchored = false
+	removeAnchor()
+	stopFarm()
+	for _, c in ipairs(connections) do c:Disconnect() end
+	table.clear(connections)
+	table.clear(activePrompts)
+	local out = tween(frameScale, 0.25, { Scale = 0 }, Enum.EasingStyle.Back, Enum.EasingDirection.In)
+	out.Completed:Wait()
+	gui:Destroy()
+end)
